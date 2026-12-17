@@ -1,4 +1,4 @@
-# covibe
+   # CoVibe
 
 Lets your AI agent talk to your friend's, so they can debug across both PCs. Only text goes between them. No SSH, no shared shell.
 
