@@ -146,7 +146,7 @@ impl App {
         left.add_space(16.0);
         left.allocate_exact_size(vec2(26.0, 20.0), Sense::hover());
         // while the intro flies the logo here, it draws it
-        if self.intro.is_none() && self.bye.is_none() {
+        if self.home() && self.bye.is_none() {
             self.logo.draw(left.painter(), mark_at(r), logo, 1.0);
         }
         left.add_space(8.0);
@@ -198,7 +198,7 @@ impl App {
             }
         };
         let g = ui.painter().layout_no_wrap(word.clone(), reg(12.5), p.muted);
-        let wide = hop(ui.ctx(), Id::unique("link-wide"), g.size().x + 32.0, 0.3, 1.0, p.still);
+        let wide = hop(ui.ctx(), Id::unique("link-wide"), g.size().x + 32.0, 0.3, p.still);
         let (r, res) = ui.allocate_exact_size(vec2(wide, 28.0), Sense::click());
         res.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Connection: {word}")));
         let hot = flow(ui, res.id, res.hovered() || res.has_focus(), 0.16);
@@ -281,7 +281,7 @@ impl App {
                 }
                 for (n, l) in logs.iter().enumerate() {
                     let on = self.tab == Tab::History && self.log_at == n;
-                    let k = hop_from(ui.ctx(), Id::unique(("log", l.at)), 0.0, 1.0, 0.45, 1.0, p.still);
+                    let k = hop_from(ui.ctx(), Id::unique(("log", l.at)), 0.0, 1.0, 0.45, p.still);
                     ui.push_id(l.at, |ui| {
                         ui.multiply_opacity(k);
                         if nav(ui, p, "", &l.task, &history::ago(l.at), on, false) {

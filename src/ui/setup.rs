@@ -10,7 +10,7 @@ use super::App;
 use super::home::{access, status_word};
 use super::intro::{lower, soft};
 use super::motion::{flow, hop, land};
-use super::parts::{Look, btn, ease, field, mix, say, switch};
+use super::parts::{Look, btn, ease, field, mix, number, say, switch};
 use super::theme::{Pal, bold, day, med, mono, night, reg};
 use crate::agent::{Access, kinds};
 
@@ -71,7 +71,7 @@ fn show(ui: &mut Ui, p: &Pal, c: Card, draw: impl FnOnce(&Painter, Rect)) -> boo
     if c.on.is_some() {
         res.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, c.name));
     }
-    let t = hop(ui.ctx(), res.id, on as u8 as f32, 0.28, 0.6, p.still);
+    let t = hop(ui.ctx(), res.id, on as u8 as f32, 0.28, p.still);
     let hot = flow(ui, res.id.with("hot"), c.on.is_some() && (res.hovered() || res.has_focus()), 0.2);
     let k = ease(c.age / 0.5);
     let r = r.translate(vec2(0.0, (1.0 - land(c.age / 0.6)) * 30.0 - hot * 3.0));
@@ -227,6 +227,18 @@ fn dots(paint: &Painter, r: Rect, p: &Pal, n: usize, age: f32) {
     }
 }
 
+/// Messages that go round and round.
+fn forever(paint: &Painter, r: Rect, p: &Pal, t: f32) {
+    let n = 44;
+    for i in 0..n {
+        let w = (i as f32 / n as f32 + t * 0.035) * std::f32::consts::TAU;
+        let d = 1.0 + w.sin().powi(2);
+        let at = r.center() + vec2(w.cos(), w.sin() * w.cos() * 1.15) * 76.0 / d;
+        let k = ease((t - 0.25 - i as f32 / n as f32 * 1.1) / 0.3);
+        paint.circle_filled(at, 3.0 * k, if i % 2 == 0 { p.you } else { p.friend });
+    }
+}
+
 fn pc(paint: &Painter, at: Pos2, p: &Pal, mine: bool) {
     let (dim, ink) = if mine { (p.you_dim, p.you) } else { (p.friend_dim, p.friend) };
     paint.rect_filled(Rect::from_center_size(at, vec2(44.0, 44.0)), 13, dim);
@@ -361,7 +373,7 @@ impl App {
         }
         let mut x = r.center().x - 42.0;
         for i in 1..=last {
-            let on = hop(foot.ctx(), egui::Id::unique(("setup-dot", i)), (i == step) as u8 as f32, 0.32, 0.65, p.still);
+            let on = hop(foot.ctx(), egui::Id::unique(("setup-dot", i)), (i == step) as u8 as f32, 0.32, p.still);
             let w = 7.0 + 15.0 * on;
             let c = mix(if i < step { p.muted } else { p.faint.gamma_multiply(0.6) }, p.main, on);
             foot.painter().rect_filled(Rect::from_min_size(pos2(x, r.center().y - 3.5), vec2(w, 7.0)), 4, c);
@@ -424,24 +436,39 @@ impl App {
             "When should they check with you?",
             "Every dot is a message. After the last one they stop, and you decide if they go on.",
         );
-        let w = ((ui.available_width() - 42.0) / 4.0).min(194.0);
-        row(ui, 4, w, |ui, n| {
-            let (cap, name, hint) = [
-                (20, "20 messages", "For small things"),
-                (40, "40 messages", "Right for most work"),
-                (80, "80 messages", "For big tasks"),
-                (160, "160 messages", "Uses a lot of your plan"),
-            ][n];
-            let c = Card { name, hint, on: Some(self.cfg.cap == cap), wide: w, age: age - n as f32 * 0.09 };
-            if show(ui, p, c, |paint, r| dots(paint, r, p, cap as usize, if self.cfg.still { 9.0 } else { age })) {
-                self.cfg.cap = cap;
+        let after = format!("After {} messages", self.cfg.cap);
+        row(ui, 2, 240.0, |ui, n| {
+            let endless = n == 1;
+            let (name, hint) = match endless {
+                true => ("Unlimited", "They only stop when they are done or need you. Uses more of your plan"),
+                false => (after.as_str(), "They stop, and you decide if they go on"),
+            };
+            let c = Card { name, hint, on: Some(self.cfg.endless == endless), wide: 240.0, age: age - n as f32 * 0.09 };
+            let t = if self.cfg.still { 9.0 } else { age };
+            let hit = show(ui, p, c, |paint, r| match endless {
+                true => forever(paint, r, p, t),
+                false => dots(paint, r, p, self.cfg.cap.min(160) as usize, t),
+            });
+            if hit {
+                self.cfg.endless = endless;
             }
         });
-        ui.add_space(12.0);
+        ui.add_space(14.0);
         row(ui, 1, 330.0, |ui, _| {
             ui.spacing_mut().item_spacing.x = 12.0;
-            switch(ui, p, "Flash the taskbar", &mut self.cfg.flash);
-            say(ui, "Flash the taskbar when they need you", reg(14.0), p.text);
+            ui.set_min_height(38.0);
+            if self.cfg.endless {
+                say(ui, "You can stop them at any time.", reg(14.0), p.muted);
+            } else {
+                number(ui, p, "Messages", &mut self.cfg.cap, 84.0);
+                say(ui, "messages, type any number", reg(14.0), p.muted);
+            }
+        });
+        ui.add_space(6.0);
+        row(ui, 1, 330.0, |ui, _| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            switch(ui, p, "Send a notification", &mut self.cfg.need);
+            say(ui, "Send a notification when they need you", reg(14.0), p.text);
         });
     }
 }

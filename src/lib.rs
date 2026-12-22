@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod core;
 pub mod net;
+pub mod notify;
 pub mod proc;
 pub mod snap;
 pub mod store;

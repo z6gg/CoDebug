@@ -5,6 +5,7 @@ mod glow;
 mod history;
 mod home;
 mod intro;
+mod logo;
 mod motion;
 mod parts;
 mod run;
@@ -26,13 +27,15 @@ use eframe::egui::{self, Align2, Frame, Key, Panel, Sense, Ui, ViewportCommand, 
 use egui_phosphor::regular as ic;
 
 use crate::agent::{Kind, Status, kinds};
-use crate::core::{Core, Do, Go, Mood, Phase};
+use crate::core::{Core, Do, Go, Mood, Phase, Sort};
 use crate::net::{self, Opts};
+use crate::notify;
 use crate::proc::{self, Job, Wake};
 use crate::snap::{Change, Snap};
 use crate::store::{self, Cfg, Log};
 pub use intro::Intro;
-use intro::{Logo, glide, soft, span};
+use intro::{glide, soft, span};
+use logo::{Duo, Logo};
 use parts::{Look, btn, ease, say};
 use theme::{Pal, bold, med, reg};
 
@@ -53,12 +56,23 @@ pub enum Relay {
     Down,
 }
 
+/// What was going on when we last looked, to notice what is new.
+#[derive(Default)]
+struct Seen {
+    asks: usize,
+    mood: Mood,
+    live: bool,
+    said: usize,
+}
+
 pub struct App {
     /// on screen instead of the app while the start animation or the setup runs
     pub intro: Option<Intro>,
     pub logo: Logo,
     /// how long the closing animation has been running
     pub bye: Option<f32>,
+    /// the logo on its way out
+    exit: Option<Duo>,
     /// when the session was told to end
     ended: Option<Instant>,
     pub cfg: Cfg,
@@ -83,7 +97,10 @@ pub struct App {
     got: u32,
     epoch: u32,
     tab_at: f64,
-    asks: usize,
+    seen: Seen,
+    /// the message limit the session knows, and the size the app is shown in
+    limit: u32,
+    zoom: u8,
     snap: Arc<Mutex<Option<(PathBuf, Snap)>>>,
     snapping: Arc<AtomicBool>,
     diffing: Arc<AtomicBool>,
@@ -131,6 +148,7 @@ impl App {
             intro,
             logo: Logo::new(ctx),
             bye: None,
+            exit: None,
             ended: None,
             core,
             tab: Tab::Session,
@@ -153,7 +171,9 @@ impl App {
             got: 0,
             epoch: 0,
             tab_at: -9.0,
-            asks: 0,
+            seen: Default::default(),
+            limit: cfg.limit(),
+            zoom: 1,
             snap: Default::default(),
             snapping: Default::default(),
             diffing: Default::default(),
@@ -211,7 +231,7 @@ impl App {
     }
 
     fn pal(&self, ctx: &egui::Context) -> Pal {
-        let t = motion::hop(ctx, egui::Id::unique("theme"), self.cfg.light as u8 as f32, 0.4, 1.0, self.cfg.still);
+        let t = motion::hop(ctx, egui::Id::unique("theme"), self.cfg.light as u8 as f32, 0.4, self.cfg.still);
         Pal::between(t.clamp(0.0, 1.0), self.cfg.still)
     }
 
@@ -242,8 +262,63 @@ impl App {
             access: self.cfg.access,
             model: self.cfg.models[k as usize].trim().into(),
             name: self.cfg.name.trim().into(),
-            cap: self.cfg.cap,
+            cap: self.cfg.limit(),
+            keep: self.cfg.keep,
         })
+    }
+
+    fn notify(&self, ctx: &egui::Context, title: &str, text: &str) {
+        let ctx = ctx.clone();
+        let text: String = text.chars().take(160).collect();
+        notify::send(title, &text, self.cfg.sound, move || {
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+            ctx.request_repaint();
+        });
+    }
+
+    /// Tells about what is new while the app is not in front.
+    fn alert(&mut self, ctx: &egui::Context) {
+        let shared = self.core.state.clone();
+        let st = shared.lock().unwrap();
+        let said = st.items.iter().filter(|i| !i.mine && i.sort == Sort::Human);
+        let new = Seen { asks: st.asks.len(), mood: st.mood, live: st.phase == Phase::Live, said: said.clone().count() };
+        let was = std::mem::replace(&mut self.seen, new);
+        let new = &self.seen;
+        let away = ctx.input(|i| i.viewport().focused == Some(false) || i.viewport().minimized == Some(true));
+        if !self.probe || !away {
+            return;
+        }
+        let friend = st.peer.as_ref().map_or("Your friend", |p| &p.name);
+        let changed = new.mood != was.mood;
+        if self.cfg.need {
+            if let Some(a) = st.asks.last().filter(|_| new.asks > was.asks) {
+                self.notify(ctx, &format!("{} asks for your permission", st.agent), &a.title);
+            }
+            match new.mood {
+                Mood::NeedsYou if changed => {
+                    self.notify(ctx, &format!("{} is waiting for your answer", st.agent), "Open CoDebug to reply.")
+                }
+                Mood::Limit if changed => {
+                    self.notify(ctx, "The agents reached your message limit", "Open CoDebug to let them go on.")
+                }
+                Mood::Failed if changed => {
+                    self.notify(ctx, &format!("{} could not finish its turn", st.agent), "Open CoDebug to try again.")
+                }
+                _ => {}
+            }
+        }
+        if self.cfg.done && changed && new.mood == Mood::Solved {
+            self.notify(ctx, "The work is done", &st.task);
+        }
+        if self.cfg.friend {
+            if new.live && !was.live {
+                self.notify(ctx, &format!("{friend} is here"), "You are connected and can start.");
+            }
+            if let Some(i) = said.last().filter(|_| new.said > was.said) {
+                self.notify(ctx, friend, &i.text);
+            }
+        }
     }
 
     fn choose_folder(&mut self) {
@@ -265,6 +340,7 @@ impl App {
     fn swell(&self, act: u8, now: f64) -> (f32, f32) {
         let mood = self.core.state.lock().unwrap().mood;
         match (self.tab, act) {
+            _ if !self.cfg.waves => (0.0, 0.0),
             (Tab::Session, 0) if self.eager => (0.12, 0.7),
             (Tab::Session, 1) => (0.5, 1.0),
             // a last swell when both are in, then it makes room for the words
@@ -365,11 +441,6 @@ impl App {
             self.pulses.push((now, false));
         }
         (self.sent, self.got) = (st.sent, st.got);
-        let wants = st.asks.len() + matches!(st.mood, Mood::NeedsYou | Mood::Limit | Mood::Failed) as usize;
-        if wants > self.asks && self.cfg.flash && ctx.input(|i| i.viewport().focused) == Some(false) {
-            ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
-        }
-        self.asks = wants;
         self.done_at = (st.phase == Phase::Live && st.mood == Mood::Solved).then(|| self.done_at.unwrap_or(now));
         self.pulses.retain(|(t, _)| now - t < wire::flight);
         let live = st.phase == Phase::Live;
@@ -389,6 +460,18 @@ impl App {
         }
         drop(st);
 
+        let limit = self.cfg.limit();
+        // not while the number is still being typed
+        if limit != self.limit && ctx.memory(|m| m.focused().is_none()) {
+            self.limit = limit;
+            self.core.act(Do::Cap(limit));
+        }
+        if self.cfg.zoom != self.zoom {
+            self.zoom = self.cfg.zoom;
+            ctx.set_zoom_factor([0.9, 1.0, 1.15][self.zoom.min(2) as usize]);
+            ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(vec2(900.0, 600.0)));
+        }
+
         if self.probe {
             let s = serde_json::to_string(&self.cfg).unwrap_or_default();
             // wait for a pause in typing before writing to disk
@@ -403,7 +486,7 @@ impl App {
             if !self.leaving && self.files.dirty() > 0 {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.leaving = true;
-            } else if seen && self.cfg.intro && !self.cfg.still && self.intro.is_none() {
+            } else if seen && self.cfg.outro && !self.cfg.still && self.intro.is_none() {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 (self.leaving, self.bye) = (false, Some(0.0));
                 self.stop();
@@ -585,6 +668,11 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// Also runs while the window is minimized, when nothing is drawn.
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.alert(ctx);
+    }
+
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let now = ui.input(|i| i.time);
@@ -597,7 +685,7 @@ impl eframe::App for App {
             motion::leftovers(&ctx, still);
             return shell::edges(&ctx, &p);
         }
-        let open = motion::hop(&ctx, egui::Id::unique("side-open"), self.cfg.side as u8 as f32, 0.3, 0.85, still);
+        let open = motion::hop(&ctx, egui::Id::unique("side-open"), self.cfg.side as u8 as f32, 0.3, still);
         // after the intro the sidebar slides in and the page rises
         let entered = self.entered();
         let leave = soft(self.bye.unwrap_or(0.0) / 0.45);

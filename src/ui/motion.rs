@@ -1,5 +1,5 @@
 //! How things move. Whatever follows the user is a spring: it keeps its speed when it is sent
-//! somewhere else halfway, and comes to rest with a small give instead of a hard stop.
+//! somewhere else halfway, and slows down into its place without swinging past it.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex};
@@ -9,7 +9,7 @@ use eframe::egui::epaint::ClippedShape;
 use eframe::egui::layers::ShapeIdx;
 use eframe::egui::{Color32, Context, Frame, Id, LayerId, Modal, ModalResponse, Order, Painter, Rect, Ui, UiBuilder, pos2, vec2};
 
-use super::intro::{soft, span};
+use super::intro::soft;
 use super::parts::mix;
 
 #[derive(Clone, Copy)]
@@ -19,24 +19,24 @@ struct Spot {
     pass: u64,
 }
 
-/// One spring for `dt` seconds. `hold` is 1 for no bounce at all, less lets it swing past a little.
-pub fn pull(at: &mut f32, speed: &mut f32, to: f32, dt: f32, stiff: f32, hold: f32) {
+/// One spring for `dt` seconds, held back just enough that it never bounces.
+pub fn pull(at: &mut f32, speed: &mut f32, to: f32, dt: f32, stiff: f32) {
     // small steps, so it looks the same at any frame rate
     let n = (dt / 0.004).ceil().max(1.0);
     let h = dt / n;
     for _ in 0..n as u32 {
-        *speed += ((to - *at) * stiff * stiff - 2.0 * hold * stiff * *speed) * h;
+        *speed += ((to - *at) * stiff * stiff - 2.0 * stiff * *speed) * h;
         *at += *speed * h;
     }
 }
 
 /// A value on its way to `to`, about `secs` long.
-pub fn hop(ctx: &Context, id: Id, to: f32, secs: f32, hold: f32, still: bool) -> f32 {
-    hop_from(ctx, id, to, to, secs, hold, still)
+pub fn hop(ctx: &Context, id: Id, to: f32, secs: f32, still: bool) -> f32 {
+    hop_from(ctx, id, to, to, secs, still)
 }
 
 /// The same for what comes in: it starts at `from` when it was not there before.
-pub fn hop_from(ctx: &Context, id: Id, from: f32, to: f32, secs: f32, hold: f32, still: bool) -> f32 {
+pub fn hop_from(ctx: &Context, id: Id, from: f32, to: f32, secs: f32, still: bool) -> f32 {
     let pass = ctx.cumulative_pass_nr();
     let was = ctx.data(|d| d.get_temp::<Spot>(id));
     // what was off the screen for a while starts at its place
@@ -46,7 +46,7 @@ pub fn hop_from(ctx: &Context, id: Id, from: f32, to: f32, secs: f32, hold: f32,
         let stiff = 5.0 / secs;
         // the frame before a start can be long ago
         let most = if s.speed == 0.0 { 1.0 / 60.0 } else { 0.05 };
-        pull(&mut s.at, &mut s.speed, to, ctx.input(|i| i.stable_dt).min(most), stiff, hold);
+        pull(&mut s.at, &mut s.speed, to, ctx.input(|i| i.stable_dt).min(most), stiff);
         let tiny = 0.002 * (1.0 + to.abs().min(50.0));
         if (to - s.at).abs() < tiny && s.speed.abs() < tiny * stiff {
             (s.at, s.speed) = (to, 0.0);
@@ -60,9 +60,9 @@ pub fn hop_from(ctx: &Context, id: Id, from: f32, to: f32, secs: f32, hold: f32,
     s.at
 }
 
-/// Follows `on` from 0 to 1 and back, without a bounce. For colours and presses.
+/// Follows `on` from 0 to 1 and back. For colours and presses.
 pub fn flow(ui: &Ui, id: Id, on: bool, secs: f32) -> f32 {
-    hop(ui.ctx(), id, on as u8 as f32, secs, 1.0, false).clamp(0.0, 1.0)
+    hop(ui.ctx(), id, on as u8 as f32, secs, false).clamp(0.0, 1.0)
 }
 
 /// Both ends of a highlight. The one in front leaves first, so it stretches on the way.
@@ -71,24 +71,18 @@ pub fn stretch(ctx: &Context, id: Id, a: f32, b: f32, still: bool) -> (f32, f32)
     let up = ctx.data(|d| d.get_temp::<Spot>(ids.0)).is_some_and(|s| a > s.at);
     let (slow, fast) = (0.3, 0.21);
     let (one, two) = if up { (slow, fast) } else { (fast, slow) };
-    (hop(ctx, ids.0, a, one, 0.8, still), hop(ctx, ids.1, b, two, 0.8, still))
+    (hop(ctx, ids.0, a, one, still), hop(ctx, ids.1, b, two, still))
 }
 
-/// Comes in fast and swings past its place by a hair. For things that fade in while they move.
+/// Comes in fast and slows down into its place. For things that fade in while they move.
 pub fn land(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0) - 1.0;
-    1.0 + 1.9 * t.powi(3) + 0.9 * t * t
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
 }
 
-/// A soft hill from 0 to 1 and back to 0.
-pub fn bump(t: f32) -> f32 {
-    (t.clamp(0.0, 1.0) * std::f32::consts::PI).sin().powi(2)
-}
-
-/// From rest to rest: leans back a little, goes, and settles.
+/// From rest to rest.
 pub fn leap(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
-    t.powi(3) * (10.0 - 15.0 * t + 6.0 * t * t) - 0.025 * bump(span(t, 0.0, 0.3)) + 0.015 * bump(span(t, 0.7, 1.0))
+    t.powi(3) * (10.0 - 15.0 * t + 6.0 * t * t)
 }
 
 /// A colour that fades over when it changes.
@@ -221,7 +215,7 @@ pub fn grow<R>(ui: &mut Ui, id: Id, still: bool, add: impl FnOnce(&mut Ui) -> R)
     let pass = ctx.cumulative_pass_nr();
     let was: Option<(f32, u64)> = ctx.data(|d| d.get_temp(id));
     let have = was.filter(|w| pass - w.1 < 3).map_or(0.0, |w| w.0);
-    let tall = hop_from(&ctx, id.with("tall"), 0.0, have, 0.28, 1.0, still).max(0.0);
+    let tall = hop_from(&ctx, id.with("tall"), 0.0, have, 0.28, still).max(0.0);
     let (at, wide) = (ui.cursor().min, ui.available_width());
     let mut c = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(at, vec2(wide, 4000.0))));
     if (tall - have).abs() > 0.5 {
@@ -286,7 +280,7 @@ pub fn leftovers(ctx: &Context, still: bool) {
 /// A box over the app that comes forward out of the page.
 pub fn dialog<R>(ctx: &Context, name: &str, frame: Frame, still: bool, add: impl FnOnce(&mut Ui) -> R) -> ModalResponse<R> {
     let id = Id::unique(name);
-    let t = hop_from(ctx, id.with("come"), 0.0, 1.0, 0.34, 0.72, still);
+    let t = hop_from(ctx, id.with("come"), 0.0, 1.0, 0.34, still);
     let dim = Color32::from_black_alpha((120.0 * t.clamp(0.0, 1.0)) as u8);
     let res = Modal::new(id).backdrop_color(dim).frame(Frame::NONE).show(ctx, |ui| {
         let (mid, k) = (ui.ctx().content_rect().center(), 0.94 + 0.06 * t);
@@ -300,31 +294,35 @@ pub fn dialog<R>(ctx: &Context, name: &str, frame: Frame, still: bool, add: impl
     res
 }
 
-/// The place of the logo, which rests and then goes on. It leans back before it leaves.
+/// A value that picks up speed and loses it again softly. Sent somewhere else before it has
+/// stopped, it goes on from the speed it has, so a path of two of them bends instead of breaking.
+#[derive(Clone, Copy)]
 pub struct Glider {
     pub at: f32,
-    speed: f32,
+    pub speed: f32,
     to: f32,
-    lean: f32,
-    since: f32,
+    // runs ahead, and `at` follows it, which makes the start as soft as the end
+    aim: f32,
+    aim_speed: f32,
 }
 
 impl Glider {
     pub fn new(at: f32) -> Self {
-        Self { at, speed: 0.0, to: at, lean: at, since: 9.0 }
+        Self { at, speed: 0.0, to: at, aim: at, aim_speed: 0.0 }
     }
 
-    pub fn go(&mut self, to: f32, dt: f32, still: bool) {
-        if still || self.at.is_nan() {
-            *self = Self::new(to);
-        }
-        if (to - self.to).abs() > 20.0 && self.speed.abs() < 4.0 {
-            (self.lean, self.since) = (self.at - (to - self.at) * 0.06, 0.0);
-        }
+    pub fn go(&mut self, to: f32, dt: f32, stiff: f32) {
         self.to = to;
-        self.since += dt;
-        let aim = if self.since < 0.14 { self.lean } else { to };
-        pull(&mut self.at, &mut self.speed, aim, dt, 9.0, 0.78);
+        let n = (dt / 0.004).ceil().max(1.0);
+        for _ in 0..n as u32 {
+            pull(&mut self.aim, &mut self.aim_speed, to, dt / n, stiff);
+            pull(&mut self.at, &mut self.speed, self.aim, dt / n, stiff);
+        }
+    }
+
+    /// There, or closer than anyone could see.
+    pub fn still(&self, tiny: f32) -> bool {
+        (self.at - self.to).abs() < tiny && self.speed.abs() < tiny * 10.0
     }
 }
 
@@ -333,15 +331,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn moves_start_and_end_at_rest() {
+    fn nothing_swings_past_its_place() {
         for f in [land as fn(f32) -> f32, leap] {
             assert!(f(0.0).abs() < 1e-5 && (f(1.0) - 1.0).abs() < 1e-5);
+            let all: Vec<f32> = (0..=100).map(|i| f(i as f32 / 100.0)).collect();
+            assert!(all.windows(2).all(|w| w[1] >= w[0] - 1e-5));
         }
-        assert!(leap(0.01).abs() < 0.001 && (leap(0.99) - 1.0).abs() < 0.001);
         let mut g = Glider::new(0.0);
-        let all: Vec<f32> = (0..120).map(|_| (g.go(100.0, 1.0 / 60.0, false), g.at).1).collect();
-        let (low, high) = all.iter().fold((0f32, 0f32), |(a, b), v| (a.min(*v), b.max(*v)));
-        assert!((-6.0..-1.0).contains(&low) && (100.5..104.0).contains(&high), "{low} {high}");
-        assert!((all[119] - 100.0).abs() < 0.1);
+        let all: Vec<f32> = (0..180).map(|_| (g.go(100.0, 1.0 / 60.0, 8.0), g.at).1).collect();
+        assert!(all.windows(2).all(|w| w[1] >= w[0] - 0.01) && all.iter().all(|v| *v < 100.02));
+        assert!(g.still(0.1));
+    }
+
+    #[test]
+    fn it_moves_on_without_a_halt() {
+        let mut g = Glider::new(0.0);
+        let mut slow = f32::MAX;
+        for i in 0..90 {
+            g.go(if i < 40 { 100.0 } else { 300.0 }, 1.0 / 60.0, 8.0);
+            if (20..80).contains(&i) {
+                slow = slow.min(g.speed);
+            }
+        }
+        assert!(slow > 5.0, "{slow}");
     }
 }

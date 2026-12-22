@@ -312,7 +312,7 @@ impl App {
                         ui.add_space(12.0);
                         // the code writes itself into the box
                         let key = egui::Id::unique(("code", code));
-                        let k = hop_from(ui.ctx(), key, 0.0, 1.0, 1.1, 1.0, p.still).clamp(0.0, 1.0);
+                        let k = hop_from(ui.ctx(), key, 0.0, 1.0, 1.1, p.still).clamp(0.0, 1.0);
                         let n = code.char_indices().nth((k * code.chars().count() as f32) as usize).map_or(code.len(), |c| c.0);
                         let res = Frame::new().fill(p.panel).stroke(Stroke::new(1.0, p.line)).corner_radius(12).inner_margin(16).show(ui, |ui| {
                             ui.set_width(ui.available_width());

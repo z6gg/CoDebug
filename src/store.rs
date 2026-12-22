@@ -16,16 +16,31 @@ pub struct Cfg {
     pub dir: String,
     pub task: String,
     pub access: Access,
+    /// how many messages the agents may send before they check with you, unless `endless`
     pub cap: u32,
+    pub endless: bool,
+    /// how many more you allow each time after that
+    pub more: u32,
+    /// save sessions, to read them again later
+    pub keep: bool,
     pub light: bool,
+    /// text and controls: small, normal or large
+    pub zoom: u8,
+    pub waves: bool,
     pub still: bool,
-    pub flash: bool,
+    /// notifications: they need you, your friend is there, the work is done
+    #[serde(alias = "flash")]
+    pub need: bool,
+    pub friend: bool,
+    pub done: bool,
+    pub sound: bool,
     /// the sidebar is open
     pub side: bool,
     /// the setup was done
     pub ready: bool,
-    /// play the short start animation
+    /// play the start animation, and the one for closing
     pub intro: bool,
+    pub outro: bool,
     pub models: [String; 3],
     pub cmds: Vec<String>,
 }
@@ -40,15 +55,31 @@ impl Default for Cfg {
             task: String::new(),
             access: Access::Ask,
             cap: 40,
+            endless: false,
+            more: 20,
+            keep: true,
             light: false,
+            zoom: 1,
+            waves: true,
             still: false,
-            flash: true,
+            need: true,
+            friend: true,
+            done: true,
+            sound: true,
             side: true,
             ready: false,
             intro: true,
+            outro: true,
             models: Default::default(),
             cmds: vec![],
         }
+    }
+}
+
+impl Cfg {
+    /// The message limit, 0 for none.
+    pub fn limit(&self) -> u32 {
+        if self.endless { 0 } else { self.cap }
     }
 }
 
@@ -77,7 +108,7 @@ pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-fn root() -> PathBuf {
+pub fn root() -> PathBuf {
     let base = std::env::var_os("APPDATA")
         .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
         .map(PathBuf::from)

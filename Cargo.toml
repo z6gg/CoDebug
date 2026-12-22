@@ -1,6 +1,6 @@
 [package]
 name = "codebug"
-version = "1.6.0"
+version = "1.7.0"
 edition = "2024"
 description = "Your AI agent and your friend's, working together across both PCs"
 repository = "https://github.com/z6gg/CoDebug"
@@ -28,7 +28,11 @@ ignore = "0.4"
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_UI_Controls"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_System_Registry", "Win32_UI_Controls"] }
+tauri-winrt-notification = "0.8"
+
+[target.'cfg(not(windows))'.dependencies]
+notify-rust = ">=4.18, <4.19"
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

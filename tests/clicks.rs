@@ -7,6 +7,7 @@ use codebug::agent::{Access, Kind, Status};
 use codebug::core::{Mood, Phase, State};
 use codebug::store::Cfg;
 use codebug::ui::{App, Tab};
+use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
@@ -109,13 +110,9 @@ fn the_setup_keeps_what_was_picked() {
     *h.state_mut().status.lock().unwrap() = [Status::Ready, Status::Ready, Status::Ready];
     // long enough for the animation and for each step to slide in
     h.run_steps(90);
-    for (pick, next) in [
-        ("", "Get started"),
-        ("Light", "Continue"),
-        ("Codex", "Continue"),
-        ("Read only", "Continue"),
-        ("80 messages", "Continue"),
-    ] {
+    for (pick, next) in
+        [("", "Get started"), ("Light", "Continue"), ("Codex", "Continue"), ("Read only", "Continue"), ("Unlimited", "Continue")]
+    {
         if !pick.is_empty() {
             click(&mut h, pick);
         }
@@ -123,12 +120,23 @@ fn the_setup_keeps_what_was_picked() {
         h.run_steps(30);
     }
     click(&mut h, "Open CoDebug");
-    h.run_steps(60);
+    h.run_steps(100);
     let app = h.state();
     let c = &app.cfg;
     assert!(app.intro.is_none() && c.ready && c.light);
-    assert_eq!((c.kind, c.access, c.cap), (Kind::Codex, Access::Read, 80));
+    assert_eq!((c.kind, c.access, c.limit()), (Kind::Codex, Access::Read, 0));
     // the app itself is there and works
     click(&mut h, "Settings");
     assert!(h.state().tab == Tab::Settings);
+    h.run_steps(10);
+    click(&mut h, "Unlimited");
+    let old = h.state().cfg.cap.to_string();
+    h.get_by_label("Messages").focus();
+    h.run_steps(2);
+    for _ in 0..old.len() {
+        h.key_press(egui::Key::Backspace);
+    }
+    h.get_by_label("Messages").type_text("75");
+    h.run_steps(2);
+    assert_eq!(h.state().cfg.limit(), 75);
 }

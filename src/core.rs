@@ -80,6 +80,7 @@ pub struct State {
     pub draft: String,
     pub asks: Vec<Ask>,
     pub count: u32,
+    /// 0 for no limit
     pub cap: u32,
     pub err: Option<String>,
     /// bumped for each message that crosses the wire: ours, theirs
@@ -97,6 +98,8 @@ pub struct Go {
     pub model: String,
     pub name: String,
     pub cap: u32,
+    /// save the session when it is over
+    pub keep: bool,
 }
 
 pub enum Do {
@@ -108,7 +111,9 @@ pub enum Do {
     Access(Access),
     Pause(bool),
     Retry,
-    More,
+    /// raises the limit by this many messages
+    More(u32),
+    Cap(u32),
     End,
     Reset,
 }
@@ -275,9 +280,14 @@ impl Engine {
                     self.kick();
                 }
             }
-            Do::More => {
-                self.up(|s| s.cap += 20);
+            Do::More(n) => {
+                self.up(|s| s.cap = s.cap.max(s.count) + n);
                 self.kick();
+            }
+            Do::Cap(n) => {
+                if self.up(|s| std::mem::replace(&mut s.cap, n) != n && s.mood == Mood::Limit) {
+                    self.kick();
+                }
             }
             Do::End => self.end(""),
             Do::Reset => {
@@ -334,7 +344,7 @@ impl Engine {
     }
 
     fn record(&self) {
-        if !self.keep {
+        if !self.keep || self.go.as_ref().is_some_and(|g| !g.keep) {
             return;
         }
         let s = self.st.lock().unwrap();
@@ -473,7 +483,7 @@ How it works:
         if self.busy || self.paused || self.inbox.is_empty() || self.link.is_none() {
             return;
         }
-        if self.up(|s| s.count >= s.cap) {
+        if self.up(|s| s.cap > 0 && s.count >= s.cap) {
             return self.mood(Mood::Limit, "");
         }
         if self.agent.is_none() {

@@ -3,8 +3,8 @@ use egui_phosphor::regular as ic;
 
 use super::App;
 use super::motion::arrive;
-use super::parts::{Look, btn, column, field, say, seg, switch, title};
-use super::theme::{Pal, med, reg};
+use super::parts::{Look, btn, column, field, number, say, seg, switch, title, toggle};
+use super::theme::{Pal, bold, med, reg};
 use crate::agent::{Access, Status, kinds};
 use crate::core::Do;
 use crate::proc;
@@ -28,7 +28,16 @@ fn row(ui: &mut Ui, p: &Pal, name: &str, hint: &str, add: impl FnOnce(&mut Ui)) 
     });
 }
 
-const caps: [u32; 4] = [20, 40, 80, 160];
+fn head(ui: &mut Ui, p: &Pal, name: &str) {
+    ui.add_space(18.0);
+    arrive(ui, |ui| say(ui, name, bold(17.0), p.text));
+}
+
+fn flip(ui: &mut Ui, p: &Pal, name: &str, hint: &str, on: &mut bool) {
+    row(ui, p, name, hint, |ui| {
+        switch(ui, p, name, on);
+    });
+}
 
 impl App {
     pub fn settings_page(&mut self, ui: &mut Ui, p: &Pal) {
@@ -79,39 +88,53 @@ impl App {
                 self.core.act(Do::Access(self.cfg.access));
             }
         });
-        row(ui, p, "Message limit", "The agents stop and check with you after this many", |ui| {
-            let at = caps.iter().position(|c| *c == self.cfg.cap).unwrap_or(1);
-            if let Some(n) = seg(ui, p, "cap", &["20", "40", "80", "160"], at) {
-                self.cfg.cap = caps[n];
+        let hint = if self.cfg.endless {
+            "They only stop when they are done or need you. This can use up your plan"
+        } else {
+            "The agents stop and check with you after this many"
+        };
+        row(ui, p, "Message limit", hint, |ui| {
+            toggle(ui, p, ic::INFINITY, "Unlimited", &mut self.cfg.endless);
+            if !self.cfg.endless {
+                number(ui, p, "Messages", &mut self.cfg.cap, 84.0);
             }
         });
+        if !self.cfg.endless {
+            row(ui, p, "When you let them go on", "How many more messages they get each time", |ui| {
+                number(ui, p, "More messages", &mut self.cfg.more, 84.0);
+            });
+        }
+        flip(ui, p, "Keep past sessions", "Saves them on this PC, so you can read them again", &mut self.cfg.keep);
+
+        head(ui, p, "Look");
         row(ui, p, "Theme", "", |ui| {
             if let Some(n) = seg(ui, p, "theme", &["Dark", "Light"], self.cfg.light as usize) {
                 self.cfg.light = n == 1;
             }
         });
-        row(ui, p, "Reduce motion", "Turns off the slides and the moving wire", |ui| {
-            switch(ui, p, "Reduce motion", &mut self.cfg.still);
-        });
-        row(
-            ui,
-            p,
-            "Opening and closing animation",
-            "Plays when the app opens. A click skips it, and closing gets a short one",
-            |ui| {
-                switch(ui, p, "Opening and closing animation", &mut self.cfg.intro);
-            },
-        );
-        row(ui, p, "Setup", "The questions from the first start", |ui| {
-            if btn(ui, p, Look::Plain, "", "Run it again").clicked() {
-                self.intro = Some(super::Intro::setup());
+        row(ui, p, "Size", "Of the text and everything else", |ui| {
+            if let Some(n) = seg(ui, p, "size", &["Small", "Normal", "Large"], self.cfg.zoom as usize) {
+                self.cfg.zoom = n as u8;
             }
         });
-        row(ui, p, "Flash the taskbar", "When your agent needs an answer", |ui| {
-            switch(ui, p, "Flash the taskbar", &mut self.cfg.flash);
+        flip(ui, p, "Waves of light", "They rise when a session starts and while your agent works", &mut self.cfg.waves);
+        flip(ui, p, "Start animation", "A click skips it", &mut self.cfg.intro);
+        flip(ui, p, "Close animation", "Closing again while it plays closes at once", &mut self.cfg.outro);
+        flip(ui, p, "Reduce motion", "Turns off nearly everything that moves", &mut self.cfg.still);
+
+        head(ui, p, "Notifications");
+        say(ui, "Only while CoDebug is not the window you are in.", reg(13.0), p.muted);
+        flip(ui, p, "When they need you", "Permissions, questions and the message limit", &mut self.cfg.need);
+        flip(ui, p, "When your friend joins or writes", "", &mut self.cfg.friend);
+        flip(ui, p, "When the work is done", "", &mut self.cfg.done);
+        flip(ui, p, "Notification sound", "", &mut self.cfg.sound);
+        row(ui, p, "Try it", "Sends one right now", |ui| {
+            if btn(ui, p, Look::Plain, ic::BELL, "Send a test").clicked() && self.probe {
+                self.notify(ui.ctx(), "This is a test", "Click it to come back to CoDebug.");
+            }
         });
-        ui.add_space(16.0);
-        arrive(ui, |ui| say(ui, "Agents", super::theme::bold(17.0), p.text));
+
+        head(ui, p, "Agents");
         for (n, k) in kinds.into_iter().enumerate() {
             let st = self.agent_status(k);
             let word = match st {
@@ -141,5 +164,11 @@ impl App {
         if arrive(ui, |ui| btn(ui, p, Look::Plain, ic::ARROW_CLOCKWISE, "Check agents again")).clicked() {
             self.check_agents();
         }
+        ui.add_space(18.0);
+        row(ui, p, "Setup", "The questions from the first start", |ui| {
+            if btn(ui, p, Look::Plain, "", "Run it again").clicked() {
+                self.intro = Some(super::Intro::setup());
+            }
+        });
     }
 }

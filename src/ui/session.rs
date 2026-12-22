@@ -45,6 +45,7 @@ impl App {
                             if nav(ui, p, ic::GIT_DIFF, &s, "", false, false) {
                                 (self.tab, self.tab_at) = (Tab::Changes, now);
                             }
+                            let cap = if cap == 0 { ic::INFINITY.to_owned() } else { cap.to_string() };
                             say(ui, &format!("{count} of {cap} messages used"), reg(12.5), p.faint);
                         },
                     );
@@ -173,12 +174,16 @@ impl App {
     /// Says why nothing is happening, with the one button that gets it going again.
     fn banner(&mut self, ui: &mut Ui, p: &Pal, mood: Mood, agent: &str) {
         let (text, act, icon) = match mood {
-            Mood::Limit => {
-                ("The agents reached your message limit.".to_owned(), Some(("Allow 20 more", Do::More)), ic::HAND_PALM)
-            }
+            Mood::Limit => (
+                "The agents reached your message limit.".to_owned(),
+                Some((format!("Allow {} more", self.cfg.more), Do::More(self.cfg.more))),
+                ic::HAND_PALM,
+            ),
             Mood::NeedsYou => (format!("{agent} is waiting for your answer. Type it below."), None, ic::CHAT_CIRCLE_DOTS),
             Mood::Solved => ("Done. You can still write to your agent, or end the session.".into(), None, ic::CHECK),
-            Mood::Failed => (format!("{agent} could not finish its turn."), Some(("Try again", Do::Retry)), ic::WARNING),
+            Mood::Failed => {
+                (format!("{agent} could not finish its turn."), Some(("Try again".to_owned(), Do::Retry)), ic::WARNING)
+            }
             _ => return,
         };
         let (fill, ink) = match mood {
@@ -194,7 +199,7 @@ impl App {
                 ui.label(RichText::new(text).font(med(14.0)).color(p.text));
                 if let Some((word, d)) = act {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if btn(ui, p, Look::Plain, "", word).clicked() {
+                        if btn(ui, p, Look::Plain, "", &word).clicked() {
                             self.core.act(d);
                         }
                     });

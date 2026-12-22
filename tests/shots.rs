@@ -3,7 +3,7 @@
 use codebug::agent::{Ask, Kind, Status, What};
 use codebug::core::{Item, Mood, Peer, Phase, Sort, State};
 use codebug::store::{Cfg, Log, now};
-use codebug::ui::{App, Relay, Tab};
+use codebug::ui::{App, Intro, Relay, Tab};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -207,6 +207,42 @@ fn start() {
     };
     film(false, "0-dark");
     film(true, "0-light");
+}
+
+/// The short start animation and the closing one, with every frame of the logo coming to rest.
+#[test]
+fn trip() {
+    let mut h = Harness::builder()
+        .with_size([1220.0, 800.0])
+        .with_step_dt(1.0 / 30.0)
+        .allow_missing_glyphs()
+        .wgpu()
+        .build_eframe(|cc| App::new(&cc.egui_ctx, Cfg { ready: true, ..Default::default() }, false));
+    *h.state_mut().status.lock().unwrap() = [Status::Ready, Status::SignIn, Status::Missing];
+    h.state_mut().intro = Some(Intro::new(false));
+    std::fs::create_dir_all("shots").unwrap();
+    let mut empty = 0;
+    for i in 0..135 {
+        h.run_steps(1);
+        let pic = h.render().expect("render");
+        if i % 4 == 0 {
+            pic.save(format!("shots/11-trip-{i:03}.png")).unwrap();
+        }
+        // orange or blue where the logo sits, in every frame once it is there
+        let seen =
+            image::imageops::crop_imm(&pic, 14, 10, 32, 28).to_image().pixels().filter(|p| p[0].abs_diff(p[2]) > 60).count();
+        if i >= 100 && seen < 60 {
+            empty += 1;
+        }
+    }
+    assert!(h.state().intro.is_none() && empty == 0, "the logo was gone in {empty} frames");
+    h.state_mut().bye = Some(0.0);
+    for i in 0..50 {
+        h.run_steps(1);
+        if i % 4 == 0 {
+            h.render().expect("render").save(format!("shots/12-bye-{i:03}.png")).unwrap();
+        }
+    }
 }
 
 /// The light around the box: untouched, with the mouse near it, and while writing.

@@ -130,6 +130,38 @@ pub fn field(ui: &mut Ui, p: &Pal, id: &str, s: &mut String, hint: &str, w: f32)
     .inner
 }
 
+/// A box for a whole number. What is typed counts at once, and nonsense is gone when you leave it.
+pub fn number(ui: &mut Ui, p: &Pal, name: &str, n: &mut u32, w: f32) {
+    let id = egui::Id::unique(name);
+    let typing = ui.memory(|m| m.has_focus(id));
+    let mut s = ui.data(|d| d.get_temp::<String>(id)).filter(|_| typing).unwrap_or_else(|| n.to_string());
+    let res = field(ui, p, name, &mut s, "", w);
+    ui.ctx().accesskit_node_builder(id, |b| b.set_label(name));
+    s.retain(|c| c.is_ascii_digit());
+    s.truncate(4);
+    if res.changed()
+        && let Some(v) = s.parse().ok().filter(|v| *v > 0)
+    {
+        *n = v;
+    }
+    ui.data_mut(|d| d.insert_temp(id, s));
+}
+
+/// A square button that stays on.
+pub fn toggle(ui: &mut Ui, p: &Pal, icon: &str, name: &str, on: &mut bool) {
+    let (r, res) = ui.allocate_exact_size(vec2(44.0, 38.0), Sense::click());
+    if res.clicked() {
+        *on = !*on;
+    }
+    res.widget_info(|| WidgetInfo::selected(Role::Switch, true, *on, name));
+    let t = hop(ui.ctx(), res.id, *on as u8 as f32, 0.26, p.still);
+    let hot = flow(ui, res.id.with("hot"), res.hovered() || res.has_focus(), 0.18);
+    let fill = mix(mix(p.bg, p.raised, hot), p.main, t);
+    ui.painter().rect(r, 10, fill, Stroke::new(1.0, mix(p.line, p.main, t)), StrokeKind::Inside);
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, icon, reg(20.0), mix(p.muted, p.ink, t));
+    res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(name);
+}
+
 pub fn edit<'a>(e: TextEdit<'a>, p: &Pal, hint: &str) -> TextEdit<'a> {
     e.frame(Frame::NONE).font(reg(14.0)).text_color(p.text).hint_text(RichText::new(hint).color(p.faint))
 }
@@ -174,7 +206,7 @@ pub fn switch(ui: &mut Ui, p: &Pal, name: &str, on: &mut bool) -> bool {
         *on = !*on;
     }
     res.widget_info(|| WidgetInfo::selected(Role::Switch, true, *on, name));
-    let t = hop(ui.ctx(), res.id, *on as u8 as f32, 0.26, 0.65, p.still);
+    let t = hop(ui.ctx(), res.id, *on as u8 as f32, 0.26, p.still);
     let push = flow(ui, res.id.with("down"), res.is_pointer_button_down_on(), 0.12);
     ui.painter().rect_filled(r, 12, mix(p.line, p.main, t));
     if res.has_focus() {
@@ -243,7 +275,7 @@ pub fn icon_btn(ui: &mut Ui, p: &Pal, icon: &str, name: &str) -> Response {
 pub fn round(ui: &mut Ui, p: &Pal, icon: &str, name: &str, on: bool) -> Response {
     let (r, res) = ui.allocate_exact_size(vec2(34.0, 34.0), if on { Sense::click() } else { Sense::hover() });
     res.widget_info(|| WidgetInfo::labeled(Role::Button, on, name));
-    let t = hop(ui.ctx(), res.id.with("on"), on as u8 as f32, 0.26, 0.6, p.still);
+    let t = hop(ui.ctx(), res.id.with("on"), on as u8 as f32, 0.26, p.still);
     let hot = flow(ui, res.id, on && res.hovered(), 0.18);
     let down = flow(ui, res.id.with("down"), res.is_pointer_button_down_on(), 0.1);
     let fill = mix(p.raised, mix(p.main, p.bg, hot * 0.14), t);
@@ -383,7 +415,7 @@ pub fn item(ui: &mut Ui, p: &Pal, n: usize, i: &Item, t: f32, still: bool) {
                         ui.spacing_mut().item_spacing.x = 7.0;
                         let (r, _) = ui.allocate_exact_size(vec2(22.0, 18.0), Sense::hover());
                         // the mark pops up where the spinner was
-                        let k = hop(ui.ctx(), ui.scope_id().with("ok"), i.ok.is_some() as u8 as f32, 0.3, 0.55, still);
+                        let k = hop(ui.ctx(), ui.scope_id().with("ok"), i.ok.is_some() as u8 as f32, 0.3, still);
                         match i.ok {
                             None => spinner(ui, r.center(), 5.0, p.muted, still),
                             Some(ok) => {

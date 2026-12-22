@@ -18,7 +18,7 @@ fn mock() -> PathBuf {
 }
 
 fn go(kind: Kind, access: Access, name: &str) -> Go {
-    Go { kind, exe: mock(), dir: std::env::temp_dir(), access, model: String::new(), name: name.into(), cap: 40 }
+    Go { kind, exe: mock(), dir: std::env::temp_dir(), access, model: String::new(), name: name.into(), cap: 40, keep: false }
 }
 
 async fn until<R>(c: &Core, what: &str, f: impl Fn(&State) -> Option<R>) -> R {

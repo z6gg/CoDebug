@@ -1,14 +1,12 @@
 //! The start animation. Soft light in your colour and your friend's fades in, the two
-//! tiles of the logo slide together, and the app comes in under it.
+//! tiles of the logo circle in to each other, and the app comes in under them.
 
 use std::f32::consts::TAU;
 
-use eframe::egui::{
-    self, Align2, Color32, ColorImage, Id, Key, LayerId, Mesh, Order, Painter, Pos2, Rect, Shape, TextureHandle, Ui, Vec2, pos2,
-    vec2,
-};
+use eframe::egui::{self, Align2, Color32, Id, Key, LayerId, Mesh, Order, Painter, Pos2, Rect, Shape, Ui, Vec2, pos2, vec2};
 
-use super::motion::{Glider, bump, leap};
+use super::logo::Duo;
+use super::motion::Glider;
 use super::parts::mix;
 use super::theme::{Pal, bold, hex};
 use super::{App, shell};
@@ -19,6 +17,8 @@ const told: f32 = 2.3;
 /// The page fades for a moment, then the app comes in.
 const fade: f32 = 0.2;
 const lift: f32 = 1.5;
+/// How fast the logo travels.
+const pace: f32 = 7.5;
 /// How long closing takes.
 const bye: f32 = 1.7;
 
@@ -32,7 +32,9 @@ pub struct Intro {
     pub step_t: f32,
     pub dir: f32,
     pub out: Option<f32>,
-    // where the logo is, how big, and how present the name and the colours are
+    logo: Option<Duo>,
+    // where the logo belongs on this page and how big, which the name follows,
+    // and how present the name and the colours are
     y: Glider,
     size: Glider,
     word: f32,
@@ -49,6 +51,7 @@ impl Intro {
             step_t: 0.0,
             dir: 1.0,
             out: None,
+            logo: None,
             y: Glider::new(f32::NAN),
             size: Glider::new(f32::NAN),
             word: 1.0,
@@ -71,14 +74,31 @@ impl Intro {
     }
 
     fn place(&mut self, r: Rect, dt: f32, still: bool) {
-        let (y, size, word, glow) = match self.step {
-            0 if !self.full || self.t < told => (r.center().y - 34.0, 148.0, 1.0, 1.0),
-            0 => (r.center().y - 138.0, 124.0, 1.0, 1.0),
-            5 => (r.top() + 104.0 + lower(r) * 0.7, 76.0, 0.0, 0.85),
-            _ => (r.top() + 74.0 + lower(r) - 6.0, 52.0, 0.0, 0.5),
+        // one time around for each trip. It leaves the middle before it has quite stopped there
+        let (y, size, turn, word, glow) = match self.step {
+            0 if !self.full || self.t < met + 0.45 => (r.center().y - 34.0, 148.0, 0.0, 1.0, 1.0),
+            0 => (r.center().y - 138.0, 124.0, 1.0, 1.0, 1.0),
+            5 => (r.top() + 104.0 + lower(r) * 0.7, 76.0, 3.0, 0.0, 0.85),
+            _ => (r.top() + 74.0 + lower(r) - 6.0, 52.0, 2.0, 0.0, 0.5),
         };
-        self.y.go(y, dt, still);
-        self.size.go(size, dt, still);
+        if still || self.y.at.is_nan() {
+            (self.y, self.size) = (Glider::new(y), Glider::new(size));
+        }
+        self.y.go(y, dt, pace);
+        self.size.go(size, dt, pace);
+        let at = pos2(r.center().x, y);
+        if still {
+            self.logo = Some(Duo::new(at, size, turn));
+        }
+        // the setup that is run again takes the logo out of the title bar
+        let logo = self.logo.get_or_insert_with(|| match self.t < 1.0 {
+            true => Duo::apart(at, size),
+            false => Duo::new(shell::mark_at(r), shell::logo, turn - 1.0),
+        });
+        match self.out {
+            Some(_) => logo.go(shell::mark_at(r), shell::logo, turn + 1.0, dt, pace),
+            None => logo.go(at, size, turn, dt, pace),
+        }
         let dt = if still { 9.0 } else { dt };
         let near = |speed: f32| 1.0 - (-dt * speed).exp();
         self.word += (word - self.word) * near(6.5);
@@ -155,117 +175,6 @@ fn lights(paint: &Painter, r: Rect, p: &Pal, time: f32, come: f32, k: f32) {
     paint.add(Shape::mesh(m));
 }
 
-/// The logo as textures. Each picture is kept in halving sizes, so it stays clean when small.
-pub struct Logo {
-    whole: Vec<TextureHandle>,
-    you: Vec<TextureHandle>,
-    friend: Vec<TextureHandle>,
-    small: Vec<TextureHandle>,
-}
-
-impl Logo {
-    pub fn new(ctx: &egui::Context) -> Self {
-        let load = |name: &str, png: &[u8]| {
-            let i = eframe::icon_data::from_png_bytes(png).expect("a png of our own");
-            let mut pic = ColorImage::from_rgba_unmultiplied([i.width as usize, i.height as usize], &i.rgba);
-            let mut all = vec![];
-            loop {
-                let next = (pic.resolution()[0] >= 32).then(|| halve(&pic));
-                all.push(ctx.load_texture(name, pic, egui::TextureOptions::LINEAR));
-                match next {
-                    Some(n) => pic = n,
-                    None => return all,
-                }
-            }
-        };
-        Self {
-            whole: load("logo", include_bytes!("../../assets/logo.png")),
-            you: load("logo-you", include_bytes!("../../assets/logo-you.png")),
-            friend: load("logo-friend", include_bytes!("../../assets/logo-friend.png")),
-            small: load("logo-small", include_bytes!("../../assets/logo-small.png")),
-        }
-    }
-
-    pub fn draw(&self, paint: &Painter, at: Pos2, size: f32, k: f32) {
-        // the marks inside the tiles turn to dust when tiny, so they go
-        let (r, marks) = (Rect::from_center_size(at, Vec2::splat(size)), soft(span(size, 26.0, 44.0)));
-        if marks < 1.0 {
-            put(paint, &self.small, r, k);
-        }
-        if marks > 0.0 {
-            put(paint, &self.whole, r, k * marks);
-        }
-    }
-
-    /// The two tiles on their way to each other: `t` is 0 when apart and 1 when they have met.
-    fn join(&self, paint: &Painter, at: Pos2, size: f32, t: f32) {
-        let k = soft(t / 0.45);
-        let far = vec2(0.62, 0.62) * size * (1.0 - glide(t));
-        self.tiles(paint, at, size, far, k, soft((t - 0.93) / 0.07));
-    }
-
-    /// Both tiles, `far` from where they belong. `done` turns them into the finished picture.
-    fn tiles(&self, paint: &Painter, at: Pos2, size: f32, far: Vec2, k: f32, done: f32) {
-        let whole = Rect::from_center_size(at, Vec2::splat(size));
-        if done < 1.0 {
-            let (a, b) = (whole.translate(-far), whole.translate(far));
-            behind(paint, pick(&self.friend, size, paint), b, a, Color32::from_white_alpha((k * 255.0) as u8));
-            put(paint, &self.you, a, k);
-        }
-        if done > 0.0 {
-            put(paint, &self.whole, whole, done * k);
-        }
-    }
-}
-
-fn halve(i: &ColorImage) -> ColorImage {
-    let [w, h] = i.resolution().map(|n| n / 2);
-    let mut px = Vec::with_capacity(w * h);
-    for y in 0..h {
-        for x in 0..w {
-            let at = |dx: usize, dy: usize| i.pixels()[(y * 2 + dy) * i.resolution()[0] + x * 2 + dx].to_array();
-            let four = [at(0, 0), at(1, 0), at(0, 1), at(1, 1)];
-            let c = [0, 1, 2, 3].map(|n| (four.iter().map(|q| q[n] as u32).sum::<u32>() / 4) as u8);
-            px.push(Color32::from_rgba_premultiplied(c[0], c[1], c[2], c[3]));
-        }
-    }
-    ColorImage::new([w, h], px)
-}
-
-fn pick<'a>(set: &'a [TextureHandle], size: f32, paint: &Painter) -> &'a TextureHandle {
-    let need = size * paint.pixels_per_point();
-    set.iter().rev().find(|t| t.resolution()[0] as f32 >= need).unwrap_or(&set[0])
-}
-
-fn put(paint: &Painter, set: &[TextureHandle], r: Rect, k: f32) {
-    let all = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-    paint.image(pick(set, r.width(), paint).id(), r, all, Color32::from_white_alpha((k.clamp(0.0, 1.0) * 255.0) as u8));
-}
-
-/// Draws the friend's tile everywhere except inside your tile, which has a hole you would see it through.
-fn behind(paint: &Painter, tex: &TextureHandle, r: Rect, you: Rect, c: Color32) {
-    let mut m = Mesh::with_texture(tex.id());
-    // the middle of your tile's frame, in parts of the picture
-    let mid = you.min + vec2(0.324, 0.325) * you.width();
-    let (half, bend) = (0.262 * you.width(), 0.15 * you.width());
-    let n = 64;
-    for i in 0..n {
-        let w = i as f32 / n as f32 * TAU;
-        let (dx, dy) = (w.cos(), w.sin());
-        let corner = vec2(dx.signum(), dy.signum()) * (half - bend);
-        let at = mid + corner + vec2(dx, dy) * bend;
-        for q in [at, mid + (at - mid) * 14.0] {
-            m.vertices.push(egui::epaint::Vertex { pos: q, uv: ((q - r.min) / r.width()).to_pos2(), color: c });
-        }
-    }
-    for i in 0..n {
-        let (a, b) = (i * 2, (i + 1) % n * 2);
-        m.add_triangle(a, a + 1, b);
-        m.add_triangle(b, a + 1, b + 1);
-    }
-    paint.add(Shape::mesh(m));
-}
-
 /// Fast at first, then a long soft stop.
 pub fn glide(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(4)
@@ -299,7 +208,7 @@ impl App {
                 return false;
             }
         }
-        i.t += if i.full { dt } else { dt * 1.7 };
+        i.t += if i.full { dt } else { dt * 1.5 };
         i.step_t += dt;
         i.clock += dt;
         if !i.full && i.t > told {
@@ -316,12 +225,12 @@ impl App {
         i.place(r, dt, still);
         let (t, full, seen) = (i.t, i.full, 1.0 - i.out.unwrap_or(0.0) / fade);
         let at = pos2(r.center().x, i.y.at);
-        // the two tiles land with a little give
-        let size = i.size.at * (1.0 + 0.02 * bump(span(t, 1.0, 1.55)));
         let paint = ui.painter().clone();
         paint.rect_filled(r, 0, p.bg);
         lights(&paint, r, p, if still { 3.0 } else { i.clock }, if still { 1.0 } else { span(i.clock, 0.0, 2.2) }, i.glow);
-        self.logo.join(&paint, at, size, span(t, 0.25, met));
+        if let Some(d) = &i.logo {
+            self.logo.duo(&paint, d, 0.0, soft(span(t, 0.05, 0.6)));
+        }
         word(&paint, at + vec2(0.0, i.size.at / 2.0 + 44.0), p, t - met + 0.25, i.word * seen.max(1.0 - i.step as f32));
 
         let bar = Rect::from_min_size(r.min, vec2(r.width(), shell::tall));
@@ -348,10 +257,16 @@ impl App {
         self.intro.as_ref().map_or(1.0, |i| (i.out.unwrap_or(0.0) - fade) / lift)
     }
 
+    /// The logo is in the title bar and has settled there.
+    pub fn home(&self) -> bool {
+        self.intro.as_ref().is_none_or(|i| self.entered() >= 1.0 && i.logo.as_ref().is_some_and(Duo::still))
+    }
+
     /// The way out: the app sinks away, the logo comes to the middle and its tiles part.
     pub fn farewell(&mut self, ctx: &egui::Context, p: &Pal) {
         let Some(t) = &mut self.bye else { return };
-        *t += ctx.input(|s| s.unstable_dt).min(0.05);
+        let dt = ctx.input(|s| s.unstable_dt).min(0.05);
+        *t += dt;
         let t = *t;
         if t >= bye {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -364,42 +279,33 @@ impl App {
         let part = span(t, 0.85, 1.5);
         lights(&paint, r, p, 3.0 + t, 1.0, 0.8 * soft(span(t, 0.0, 0.8)) * (1.0 - soft(span(t, 0.8, bye - 0.05))));
 
-        let go = span(t, 0.0, 0.7);
-        let (from, to) = (shell::mark_at(r), r.center());
-        let (x, y) = (leap(1.0 - (1.0 - go).powf(1.4)), leap(go));
-        let at = pos2(from.x + (to.x - from.x) * x, from.y + (to.y - from.y) * y);
-        let size = shell::logo + (104.0 - shell::logo) * y;
-        // draws itself together for a moment before the tiles part
-        let size = size * (1.0 - 0.035 * bump(span(t, 0.7, 1.0)));
-        if part > 0.0 {
-            let far = Vec2::splat(0.45 * size * part * part);
-            self.logo.tiles(&paint, at, size, far, 1.0 - soft(part), 1.0 - span(part, 0.0, 0.15));
-        } else {
-            self.logo.draw(&paint, at, size, 1.0);
-        }
+        // the tiles go on circling while they part
+        let d = self.exit.get_or_insert_with(|| Duo::new(shell::mark_at(r), shell::logo, 0.0));
+        d.go(r.center(), 104.0, if t < 0.75 { 1.0 } else { 1.7 }, dt, 8.5);
+        self.logo.duo(&paint, d, 2.6 * part * part, 1.0 - soft(part));
     }
 
     /// The last act, on top of the running app: the light fades and the logo goes to its place.
     pub fn curtain(&mut self, ctx: &egui::Context, p: &Pal) {
         let k = self.entered();
-        let Some(i) = &self.intro else { return };
-        if k >= 1.0 {
+        if self.home() {
+            // the title bar draws the logo from this frame on
             self.intro = None;
             return;
         }
+        let Some(i) = &mut self.intro else { return };
         ctx.request_repaint();
         let r = ctx.viewport_rect();
+        i.place(r, ctx.input(|s| s.unstable_dt).min(0.05), false);
         let paint = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::unique("curtain")));
         let veil = 1.0 - soft(span(k, 0.0, 0.4));
         paint.rect_filled(r, 0, p.bg.gamma_multiply(veil));
         lights(&paint, r, p, i.clock, span(i.clock, 0.0, 2.2), i.glow * (1.0 - soft(k)));
 
-        // across and up at different speeds, which bends the way there
-        let (from, to) = (pos2(r.center().x, i.y.at), shell::mark_at(r));
-        let go = span(k, 0.0, 0.7);
-        let (x, y) = (leap(go), leap(1.0 - (1.0 - go).powf(1.4)));
-        let at = pos2(from.x + (to.x - from.x) * x, from.y + (to.y - from.y) * y);
-        self.logo.draw(&paint, at, i.size.at + (shell::logo - i.size.at) * x, 1.0);
+        if let Some(d) = &i.logo {
+            self.logo.duo(&paint, d, 0.0, 1.0);
+        }
+        let from = pos2(r.center().x, i.y.at);
         word(&paint, from + vec2(0.0, i.size.at / 2.0 + 44.0), p, 9.0, i.word * (1.0 - soft(span(k, 0.0, 0.22))));
     }
 }

@@ -40,9 +40,7 @@ impl Tide {
             return;
         }
         let dt = ui.input(|i| i.unstable_dt).min(0.05);
-        // it swells a little past its height, and drains without a bounce
-        let (stiff, hold) = if level > self.level { (2.6, 0.62) } else { (3.0, 0.95) };
-        pull(&mut self.level, &mut self.speed, level, dt, stiff, hold);
+        pull(&mut self.level, &mut self.speed, level, dt, 3.2);
         self.power += (power - self.power) * (1.0 - (-dt * 2.4).exp());
         self.clock += dt * (1.0 + 2.5 * self.speed.abs());
         if level == 0.0 && self.level < 0.004 {
