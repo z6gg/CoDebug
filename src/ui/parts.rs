@@ -234,13 +234,13 @@ pub fn chip(ui: &mut Ui, p: &Pal, icon: &str, label: &str, menu: bool) -> Respon
 }
 
 /// One choice in a menu, with a line under the name that explains it.
-pub fn pick(ui: &mut Ui, p: &Pal, name: &str, hint: &str, on: bool) -> bool {
-    let (r, res) = ui.allocate_exact_size(vec2(ui.available_width().max(400.0), 48.0), Sense::click());
+pub fn pick(ui: &mut Ui, p: &Pal, wide: f32, name: &str, hint: &str, on: bool) -> bool {
+    let (r, res) = ui.allocate_exact_size(vec2(wide, 48.0), Sense::click());
     res.widget_info(|| WidgetInfo::selected(Role::MenuItemRadio, true, on, name));
     let hot = ui.ctx().animate_bool_with_time(res.id, res.hovered() || res.has_focus(), 0.1);
     ui.painter().rect_filled(r, 9, p.raised.gamma_multiply(hot));
     let paint = ui.painter();
-    let wide = r.width() - 44.0;
+    let wide = wide - 44.0;
     cut(paint, pos2(r.left() + 12.0, r.center().y - 9.0), wide, name, med(13.5), p.text);
     cut(paint, pos2(r.left() + 12.0, r.center().y + 10.0), wide, hint, reg(12.5), p.muted);
     if on {

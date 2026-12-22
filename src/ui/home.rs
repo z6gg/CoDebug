@@ -137,7 +137,7 @@ impl App {
         let c = chip(ui, p, ic::ROBOT, self.cfg.kind.name(), true);
         Popup::menu(&c).gap(6.0).show(|ui| {
             for k in kinds {
-                if pick(ui, p, k.name(), status_word(&self.agent_status(k)), k == self.cfg.kind) {
+                if pick(ui, p, 230.0, k.name(), status_word(&self.agent_status(k)), k == self.cfg.kind) {
                     self.cfg.kind = k;
                 }
             }
@@ -148,7 +148,7 @@ impl App {
         let c = chip(ui, p, ic::LOCK_SIMPLE, access[self.cfg.access as usize].1, true);
         Popup::menu(&c).gap(6.0).show(|ui| {
             for (a, name, hint) in access {
-                if pick(ui, p, name, hint, a == self.cfg.access) {
+                if pick(ui, p, 400.0, name, hint, a == self.cfg.access) {
                     self.cfg.access = a;
                     self.core.act(Do::Access(a));
                 }

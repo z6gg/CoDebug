@@ -225,7 +225,7 @@ impl App {
                 let logs = self.logs.as_deref().unwrap_or_default();
                 if logs.is_empty() {
                     ui.horizontal(|ui| {
-                        ui.add_space(9.0);
+                        ui.add_space(11.0);
                         say(ui, "None yet", reg(13.0), p.faint);
                     });
                 }
