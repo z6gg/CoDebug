@@ -384,7 +384,7 @@ impl App {
     }
 
     pub fn install(&mut self, k: Kind) {
-        let c = proc::powershell(k.install().0);
+        let c = proc::script(k.install().0);
         self.typed.clear();
         self.task = Some((k, proc::job(self.rt.handle(), &format!("Installing {}", k.name()), c, self.wake.clone())));
     }
@@ -554,7 +554,7 @@ impl eframe::App for App {
         if self.intro_page(ui, &p, now) {
             self.tab_at = now;
             self.popups(&ctx, &p, now);
-            return shell::edges(&ctx);
+            return shell::edges(&ctx, &p);
         }
         let open = ease(ctx.animate_bool_with_time(egui::Id::unique("side-open"), self.cfg.side, if still { 0.0 } else { 0.2 }));
         // after the intro the sidebar slides in and the page rises
@@ -606,7 +606,7 @@ impl eframe::App for App {
         self.popups(&ctx, &p, now);
         self.curtain(&ctx, &p);
         self.farewell(&ctx, &p);
-        shell::edges(&ctx);
+        shell::edges(&ctx, &p);
     }
 
     fn on_exit(&mut self) {

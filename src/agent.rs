@@ -63,6 +63,18 @@ impl Kind {
 
     /// The vendor's own installer, and roughly how much it downloads.
     pub fn install(self) -> (&'static str, &'static str) {
+        if !cfg!(windows) {
+            return match self {
+                Kind::Claude => ("set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash", "about 330 MB"),
+                Kind::Codex => (
+                    "set -o pipefail; curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh",
+                    "about 170 MB",
+                ),
+                Kind::Antigravity => {
+                    ("set -o pipefail; curl -fsSL https://antigravity.google/cli/install.sh | bash", "about 330 MB")
+                }
+            };
+        }
         match self {
             Kind::Claude => ("irm https://claude.ai/install.ps1 | iex", "about 330 MB"),
             Kind::Codex => ("$env:CODEX_NON_INTERACTIVE='1'; irm https://chatgpt.com/codex/install.ps1 | iex", "about 170 MB"),
@@ -279,7 +291,9 @@ fn txt(v: &Value) -> String {
 fn rel(dir: &str, p: &str) -> String {
     let (d, q) = (dir.replace('\\', "/"), p.replace('\\', "/"));
     let n = d.trim_end_matches('/').len();
-    if q.len() > n && q.is_char_boundary(n) && q[..n].eq_ignore_ascii_case(d.trim_end_matches('/')) && q[n..].starts_with('/') {
+    // only Windows treats App and app as the same folder
+    let same = |a: &str, b: &str| if cfg!(windows) { a.eq_ignore_ascii_case(b) } else { a == b };
+    if q.len() > n && q.is_char_boundary(n) && same(&q[..n], d.trim_end_matches('/')) && q[n..].starts_with('/') {
         return q[n + 1..].to_owned();
     }
     q
@@ -825,7 +839,9 @@ mod tests {
 
     #[test]
     fn paths() {
-        assert_eq!(rel("C:\\p\\app", "c:\\P\\app\\src\\a.rs"), "src/a.rs");
+        assert_eq!(rel("C:\\p\\app", "C:\\p\\app\\src\\a.rs"), "src/a.rs");
+        assert_eq!(inside("C:\\p\\app", "c:\\P\\app\\src\\a.rs"), cfg!(windows));
+        assert_eq!(inside("/p/app", "/p/App/a"), cfg!(windows));
         assert_eq!(rel("/p/app", "/p/apple/a"), "/p/apple/a");
         assert!(inside("C:\\p\\app", "C:\\p\\app\\src\\a.rs"));
         assert!(inside("/p/app", "src/a.rs"));

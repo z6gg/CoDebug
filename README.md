@@ -8,7 +8,7 @@ Works with **Claude Code**, **Codex** and **Antigravity**, in any mix.
 
 ## Set up
 
-1. Download `CoDebug.exe` from [Releases](../../releases/latest) and open it. Windows may say it doesn't know the app, because it isn't signed: choose **More info**, then **Run anyway**.
+1. On Windows, download `CoDebug.exe` from [Releases](../../releases/latest) and open it. Windows may say it doesn't know the app, because it isn't signed: choose **More info**, then **Run anyway**. On Linux, see [below](#linux).
 2. Pick your agent. If it isn't installed or signed in, the app does both for you.
 3. Choose your project folder.
 
@@ -31,6 +31,26 @@ There is nothing to set up. The app tries every path at once and uses the fastes
 - through a relay over HTTPS, which works when the network blocks everything else
 
 The link is encrypted end to end, so the relay can't read it. The relays are the public ones run by the [iroh](https://iroh.computer) project. If they can't be reached from your network, join the same Radmin VPN or Tailscale network and start a new session. **Settings** shows which paths work.
+
+## Linux
+
+Windows and Linux work together in one session.
+
+**Arch** and everything based on it. The package is not on the AUR yet, so build it from the [aur](aur) folder:
+
+```bash
+git clone https://github.com/z6gg/CoDebug.git
+cd CoDebug/aur
+makepkg -si
+```
+
+To update, run this in the same folder. Every release updates the recipe by itself:
+
+```bash
+git pull && makepkg -si
+```
+
+**Other distributions:** download `codebug-…-linux-x86_64.tar.gz` from [Releases](../../releases/latest), unpack it and run `./codebug`. It needs glibc 2.35 or newer.
 
 ## Good to know
 

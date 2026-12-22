@@ -10,10 +10,12 @@ use tokio::sync::{Notify, mpsc};
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
+/// Runs it without a window. Elsewhere it gets a process group, so its children can be stopped with it.
 pub fn hide(c: &mut Command) {
     #[cfg(windows)]
     c.creation_flags(0x0800_0000);
-    let _ = c;
+    #[cfg(unix)]
+    c.process_group(0);
 }
 
 fn extra_dirs() -> Vec<PathBuf> {
@@ -56,7 +58,12 @@ pub fn kill_tree(pid: Option<u32>) {
     }
     #[cfg(not(windows))]
     {
-        let _ = std::process::Command::new("kill").arg(pid.to_string()).spawn();
+        // the whole group: first a request, then by force
+        let _ = std::process::Command::new("sh")
+            .args(["-c", "kill -TERM -- -$0; sleep 2; kill -KILL -- -$0", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
     }
 }
 
@@ -240,15 +247,30 @@ pub fn shell(line: &str, dir: &Path) -> Command {
     c
 }
 
-pub fn powershell(script: &str) -> Command {
-    let mut c = Command::new("powershell");
-    c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script]);
+/// A script in the system's own language, for the installers.
+pub fn script(s: &str) -> Command {
+    let (exe, args): (_, &[&str]) =
+        if cfg!(windows) { ("powershell", &["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"]) } else { ("bash", &["-c"]) };
+    let mut c = Command::new(exe);
+    c.args(args).arg(s);
     c
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stopping_takes_the_children_along() {
+        let f = std::env::temp_dir().join(format!("cd-kill-{}", std::process::id()));
+        let c = shell(&format!("(sleep 1.5; touch '{}') & sleep 30", f.display()), &std::env::temp_dir());
+        let j = job(&tokio::runtime::Handle::current(), "", c, Arc::new(|| {}));
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        j.stop();
+        tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
+        assert!(j.over().is_some() && !f.exists());
+    }
 
     #[test]
     fn strips_codes_and_joins_partial_lines() {

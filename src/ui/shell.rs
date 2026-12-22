@@ -58,9 +58,14 @@ fn win_btn(ui: &mut Ui, p: &Pal, w: Win, big: bool) -> bool {
 }
 
 /// Without the system frame the edges have to be made draggable by hand.
-pub fn edges(ctx: &egui::Context) {
+pub fn edges(ctx: &egui::Context, p: &Pal) {
     let (at, press, big) =
         ctx.input(|i| (i.pointer.hover_pos(), i.pointer.primary_pressed(), i.viewport().maximized == Some(true)));
+    if !cfg!(windows) && !big {
+        // Windows adds a shadow, elsewhere a thin line sets the window apart from what is behind it
+        let paint = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("window-line")));
+        paint.rect_stroke(ctx.viewport_rect(), 0, Stroke::new(1.0, p.line), egui::StrokeKind::Inside);
+    }
     let Some(at) = at.filter(|_| !big) else { return };
     let (r, m) = (ctx.viewport_rect(), 5.0);
     let (n, s) = (at.y < r.top() + m, at.y > r.bottom() - m);

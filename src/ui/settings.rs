@@ -43,8 +43,10 @@ impl App {
                             self.open_firewall();
                         }
                     });
-                    let hint = "The firewall button is only needed if a friend on your Radmin VPN or Tailscale can't get through. Windows asks for permission.";
-                    say(ui, hint, reg(13.0), p.faint);
+                    if cfg!(windows) {
+                        let hint = "The firewall button is only needed if a friend on your Radmin VPN or Tailscale can't get through. Windows asks for permission.";
+                        say(ui, hint, reg(13.0), p.faint);
+                    }
                 });
             });
         });
@@ -55,7 +57,7 @@ impl App {
         let s = format!(
             "Start-Process netsh -Verb RunAs -WindowStyle Hidden -ArgumentList 'advfirewall firewall add rule name=\"CoDebug\" dir=in action=allow protocol=udp program=\"{exe}\" enable=yes profile=any'"
         );
-        let mut c = proc::powershell(&s);
+        let mut c = proc::script(&s);
         proc::hide(&mut c);
         self.rt.spawn(async move { c.status().await });
     }

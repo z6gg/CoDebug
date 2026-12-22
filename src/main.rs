@@ -26,6 +26,8 @@ fn main() -> eframe::Result {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default();
     let view = ViewportBuilder::default()
         .with_title("CoDebug")
+        // how a Linux desktop finds the icon that belongs to the window
+        .with_app_id("codebug")
         .with_decorations(false)
         .with_inner_size([1220.0, 800.0])
         .with_min_inner_size([900.0, 600.0])
