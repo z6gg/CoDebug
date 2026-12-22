@@ -8,7 +8,7 @@ use egui_phosphor::regular as ic;
 
 use super::App;
 use super::home::{access, status_word};
-use super::intro::{ramp, soft};
+use super::intro::{lower, ramp, soft};
 use super::parts::{Look, btn, ease, field, mix, say, switch};
 use super::theme::{Pal, bold, day, med, mono, night, reg};
 use crate::agent::{Access, kinds};
@@ -288,8 +288,8 @@ impl App {
         let r = ui.max_rect();
         let top = match step {
             0 => r.center().y + 6.0,
-            last => r.top() + 150.0,
-            _ => r.top() + 104.0,
+            last => r.top() + 150.0 + lower(r) * 0.7,
+            _ => r.top() + 104.0 + lower(r),
         };
         let wide = (r.width() - 64.0).min(820.0);
         let k = ease(age / 0.45);
@@ -367,7 +367,7 @@ impl App {
         for i in 1..=last {
             let on = foot.ctx().animate_bool_with_time(egui::Id::unique(("setup-dot", i)), i == step, 0.25);
             let w = 7.0 + 15.0 * on;
-            let c = mix(if i < step { p.muted } else { p.line }, p.main, on);
+            let c = mix(if i < step { p.muted } else { p.faint.gamma_multiply(0.6) }, p.main, on);
             foot.painter().rect_filled(Rect::from_min_size(pos2(x, r.center().y - 3.5), vec2(w, 7.0)), 4, c);
             x += w + 8.0;
         }

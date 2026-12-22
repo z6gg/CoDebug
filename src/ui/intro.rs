@@ -56,8 +56,8 @@ impl Intro {
         let (y, size, word, glow) = match self.step {
             0 if !self.full || self.t < told => (r.center().y, 8.0, 1.0, 1.0),
             0 => (r.center().y - 118.0, 7.0, 1.0, 1.0),
-            5 => (r.top() + 104.0, 4.4, 0.0, 0.8),
-            _ => (r.top() + 74.0, 2.4, 0.0, 0.42),
+            5 => (r.top() + 104.0 + lower(r) * 0.7, 4.4, 0.0, 0.8),
+            _ => (r.top() + 74.0 + lower(r), 2.4, 0.0, 0.42),
         };
         if self.y.is_nan() {
             (self.y, self.size) = (y, size);
@@ -67,6 +67,11 @@ impl Intro {
             *v += (to - *v) * k;
         }
     }
+}
+
+/// How far the setup moves down, so a tall window is not empty at the bottom.
+pub fn lower(r: Rect) -> f32 {
+    ((r.height() - 520.0) * 0.36).max(0.0)
 }
 
 fn span(t: f32, a: f32, b: f32) -> f32 {
