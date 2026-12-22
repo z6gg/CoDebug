@@ -80,14 +80,14 @@ impl Glow {
     pub fn show<R>(self, ui: &mut Ui, p: &Pal, id: Id, add: impl FnOnce(&mut Ui) -> (R, Rect)) -> R {
         let key = id.with("feel");
         let was: Option<Feel> = ui.data(|d| d.get_temp(key));
-        if let Some(f) = was {
-            // anywhere on the box starts writing, the buttons on it come later and win
-            if ui.interact(f.r, id.with("box"), Sense::CLICK).clicked() {
-                ui.memory_mut(|m| m.request_focus(id));
-            }
-        }
+        // anywhere on the box starts writing, the buttons on it come later and win
+        let hit = was.is_some_and(|f| ui.interact(f.r, id.with("box"), Sense::CLICK).clicked());
         let under = ui.painter().add(Shape::Noop);
         let (out, r) = add(ui);
+        // only now, because the field lets go of the focus when the click was next to it
+        if hit {
+            ui.memory_mut(|m| m.request_focus(id));
+        }
 
         let mid = pos2(r.center().x, r.bottom());
         let mut f = was.unwrap_or(Feel { r, turn: 0.08, hover: 0.0, focus: 0.0, heat: 0.0, warm: 0.0, mouse: mid, from: mid });
