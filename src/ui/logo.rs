@@ -15,63 +15,55 @@ const off: f32 = 0.176;
 /// A tile fills this much of its picture.
 const part: f32 = 0.8;
 
-/// Where one tile thinks the logo is, how big it is, and how often it has gone round.
-struct Way {
+/// Both tiles on their way. They share one middle and stand on opposite sides of it, so when it
+/// goes round they circle each other, against the clock. The tiles themselves stay upright.
+pub struct Duo {
     x: Glider,
     y: Glider,
     size: Glider,
-    turn: Glider,
-}
-
-impl Way {
-    fn new(at: Pos2, size: f32, turn: f32) -> Self {
-        Self { x: Glider::new(at.x), y: Glider::new(at.y), size: Glider::new(size), turn: Glider::new(turn) }
-    }
-
-    fn go(&mut self, to: Pos2, size: f32, turn: f32, dt: f32, stiff: f32) {
-        self.x.go(to.x, dt, stiff);
-        self.y.go(to.y, dt, stiff);
-        self.size.go(size, dt, stiff);
-        self.turn.go(turn, dt, stiff);
-    }
-
-    fn still(&self) -> bool {
-        self.x.still(0.08) && self.y.still(0.08) && self.size.still(0.08) && self.turn.still(0.001)
-    }
-
-    /// The tile itself. `side` is -1 for yours and 1 for your friend's.
-    fn rect(&self, side: f32, far: f32) -> Rect {
-        // the faster it goes round, the further out it swings
-        let out = 1.0 + 0.9 * soft(self.turn.speed.abs() / 1.6) + far;
-        let d = Rot2::from_angle(self.turn.at * TAU) * Vec2::splat(off * side * self.size.at * out);
-        Rect::from_center_size(pos2(self.x.at, self.y.at) + d, Vec2::splat(tile * self.size.at))
-    }
-}
-
-pub struct Duo {
-    you: Way,
-    friend: Way,
+    /// how far apart they are on top of that, in parts of the logo
+    gap: Glider,
+    /// how often each has gone round. Yours leads by a little and is the first to rest
+    you: Glider,
+    friend: Glider,
 }
 
 impl Duo {
     pub fn new(at: Pos2, size: f32, turn: f32) -> Self {
-        Self { you: Way::new(at, size, turn), friend: Way::new(at, size, turn) }
+        let [x, y, size, gap, turn] = [at.x, at.y, size, 0.0, turn].map(Glider::new);
+        Self { x, y, size, gap, you: turn, friend: turn }
     }
 
     /// Still far from each other, for the start.
     pub fn apart(at: Pos2, size: f32) -> Self {
-        let far = vec2(170.0, -60.0);
-        Self { you: Way::new(at - far, size * 0.7, -1.25), friend: Way::new(at + far, size * 0.7, -1.25) }
+        Self { gap: Glider::new(1.0), ..Self::new(at, size * 0.8, -1.25) }
     }
 
-    /// Your tile leads, your friend's follows and gets there a moment later.
     pub fn go(&mut self, to: Pos2, size: f32, turn: f32, dt: f32, stiff: f32) {
-        self.you.go(to, size, turn, dt, stiff);
-        self.friend.go(to, size, turn, dt, stiff * 0.84);
+        self.x.go(to.x, dt, stiff);
+        self.y.go(to.y, dt, stiff);
+        self.size.go(size, dt, stiff);
+        self.gap.go(0.0, dt, stiff * 0.7);
+        // the loop takes a little longer than the way, so its end can be seen in place
+        self.you.go(turn, dt, stiff * 0.86);
+        self.friend.go(turn, dt, stiff * 0.78);
     }
 
     pub fn still(&self) -> bool {
-        self.you.still() && self.friend.still()
+        [self.x, self.y, self.size].iter().all(|g| g.still(0.08))
+            && [self.gap, self.you, self.friend].iter().all(|g| g.still(0.001))
+    }
+
+    /// Your tile and your friend's.
+    fn tiles(&self) -> [Rect; 2] {
+        let size = self.size.at;
+        [(self.you, -1.0), (self.friend, 1.0)].map(|(turn, side)| {
+            // they swing out as they pick up speed and close in again as they slow down
+            let k = soft(turn.speed.abs() / 1.25);
+            let reach = off * size * (1.0 + 1.4 * k + 3.0 * self.gap.at) + 15.0 * k;
+            let d = Rot2::from_angle(-turn.at * TAU) * Vec2::splat(side * reach);
+            Rect::from_center_size(pos2(self.x.at, self.y.at) + d, Vec2::splat(tile * size))
+        })
     }
 }
 
@@ -110,12 +102,12 @@ impl Logo {
 
     /// At rest.
     pub fn draw(&self, paint: &Painter, at: Pos2, size: f32, k: f32) {
-        self.duo(paint, &Duo::new(at, size, 0.0), 0.0, k);
+        self.duo(paint, &Duo::new(at, size, 0.0), k);
     }
 
-    /// On the way. `far` pushes the tiles further from each other.
-    pub fn duo(&self, paint: &Painter, d: &Duo, far: f32, k: f32) {
-        let (you, friend) = (d.you.rect(-1.0, far), d.friend.rect(1.0, far));
+    /// On the way.
+    pub fn duo(&self, paint: &Painter, d: &Duo, k: f32) {
+        let [you, friend] = d.tiles();
         // the marks inside the tiles turn to dust when tiny, so they go
         let mark = |r: Rect| k * soft(span(r.width(), 16.0, 27.0));
         behind(paint, &self.tiles[1], friend, you, k);
@@ -187,4 +179,33 @@ fn behind(paint: &Painter, set: &[TextureHandle], r: Rect, you: Rect, k: f32) {
         }
     }
     paint.add(Shape::mesh(m));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn they_circle_one_middle() {
+        let (from, to) = (pos2(29.0, 23.0), pos2(610.0, 400.0));
+        let mut d = Duo::new(from, 22.0, 0.0);
+        let at = |d: &Duo| {
+            let mid = pos2(d.x.at, d.y.at);
+            d.tiles().map(|r| (r.center() - mid).angle())
+        };
+        let (mut was, mut round, mut clear) = (at(&d)[0], 0.0, 0);
+        for _ in 0..180 {
+            d.go(to, 104.0, 1.0, 1.0 / 60.0, 7.5);
+            let [you, friend] = at(&d);
+            let apart = (you - friend).rem_euclid(TAU);
+            assert!((apart - TAU / 2.0).abs() < 0.6, "not opposite each other: {apart}");
+            let step = (you - was + TAU / 2.0).rem_euclid(TAU) - TAU / 2.0;
+            assert!(step < 0.001, "goes back");
+            (was, round) = (you, round + step);
+            let [a, b] = d.tiles();
+            clear += !a.intersects(b) as usize;
+        }
+        assert!((round + TAU).abs() < 0.02, "one whole loop against the clock, not {round}");
+        assert!(clear > 20 && d.still());
+    }
 }

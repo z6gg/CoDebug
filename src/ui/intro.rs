@@ -20,7 +20,7 @@ const lift: f32 = 1.5;
 /// How fast the logo travels.
 const pace: f32 = 7.5;
 /// How long closing takes.
-const bye: f32 = 1.7;
+const bye: f32 = 1.95;
 
 pub struct Intro {
     pub t: f32,
@@ -229,7 +229,7 @@ impl App {
         paint.rect_filled(r, 0, p.bg);
         lights(&paint, r, p, if still { 3.0 } else { i.clock }, if still { 1.0 } else { span(i.clock, 0.0, 2.2) }, i.glow);
         if let Some(d) = &i.logo {
-            self.logo.duo(&paint, d, 0.0, soft(span(t, 0.05, 0.6)));
+            self.logo.duo(&paint, d, soft(span(t, 0.05, 0.45)));
         }
         word(&paint, at + vec2(0.0, i.size.at / 2.0 + 44.0), p, t - met + 0.25, i.word * seen.max(1.0 - i.step as f32));
 
@@ -262,7 +262,7 @@ impl App {
         self.intro.as_ref().is_none_or(|i| self.entered() >= 1.0 && i.logo.as_ref().is_some_and(Duo::still))
     }
 
-    /// The way out: the app sinks away, the logo comes to the middle and its tiles part.
+    /// The way out: the app sinks away, the tiles circle each other to the middle, rest there and fade.
     pub fn farewell(&mut self, ctx: &egui::Context, p: &Pal) {
         let Some(t) = &mut self.bye else { return };
         let dt = ctx.input(|s| s.unstable_dt).min(0.05);
@@ -276,13 +276,11 @@ impl App {
         let paint = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::unique("farewell")));
         let veil = soft(span(t, 0.0, 0.45));
         paint.rect_filled(r, 0, p.bg.gamma_multiply(veil));
-        let part = span(t, 0.85, 1.5);
-        lights(&paint, r, p, 3.0 + t, 1.0, 0.8 * soft(span(t, 0.0, 0.8)) * (1.0 - soft(span(t, 0.8, bye - 0.05))));
+        lights(&paint, r, p, 3.0 + t, 1.0, 0.8 * soft(span(t, 0.0, 0.8)) * (1.0 - soft(span(t, 1.1, bye - 0.05))));
 
-        // the tiles go on circling while they part
         let d = self.exit.get_or_insert_with(|| Duo::new(shell::mark_at(r), shell::logo, 0.0));
-        d.go(r.center(), 104.0, if t < 0.75 { 1.0 } else { 1.7 }, dt, 8.5);
-        self.logo.duo(&paint, d, 2.6 * part * part, 1.0 - soft(part));
+        d.go(r.center(), 104.0, 1.0, dt, 7.5);
+        self.logo.duo(&paint, d, 1.0 - soft(span(t, 1.5, 1.85)));
     }
 
     /// The last act, on top of the running app: the light fades and the logo goes to its place.
@@ -303,7 +301,7 @@ impl App {
         lights(&paint, r, p, i.clock, span(i.clock, 0.0, 2.2), i.glow * (1.0 - soft(k)));
 
         if let Some(d) = &i.logo {
-            self.logo.duo(&paint, d, 0.0, 1.0);
+            self.logo.duo(&paint, d, 1.0);
         }
         let from = pos2(r.center().x, i.y.at);
         word(&paint, from + vec2(0.0, i.size.at / 2.0 + 44.0), p, 9.0, i.word * (1.0 - soft(span(k, 0.0, 0.22))));

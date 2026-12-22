@@ -343,9 +343,9 @@ fn trip() {
     }
     assert!(h.state().intro.is_none() && empty == 0, "the logo was gone in {empty} frames");
     h.state_mut().bye = Some(0.0);
-    for i in 0..50 {
+    for i in 0..57 {
         h.run_steps(1);
-        if i % 4 == 0 {
+        if i % 3 == 0 {
             h.render().expect("render").save(format!("shots/12-bye-{i:03}.png")).unwrap();
         }
     }
