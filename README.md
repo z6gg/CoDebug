@@ -1,3 +1,5 @@
+<img src="assets/icon.png" width="96" alt="CoDebug logo">
+
 # CoDebug
 
 Two people, two PCs, one bug. Your coding agent and your friend's agent talk over a private link and debug it together, while you both watch and approve what they do.

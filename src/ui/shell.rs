@@ -8,7 +8,7 @@ use egui_phosphor::regular as ic;
 
 use super::parts::{Look, btn, cut, icon_btn, mix, nav, say};
 use super::theme::{Pal, med, reg};
-use super::{App, Relay, Tab, history, intro};
+use super::{App, Relay, Tab, history};
 use crate::core::{Do, Phase};
 
 pub const side: f32 = 248.0;
@@ -82,9 +82,12 @@ pub fn edges(ctx: &egui::Context) {
     }
 }
 
+/// How big the logo is in the title bar.
+pub const logo: f32 = 22.0;
+
 /// The middle of the logo in the title bar.
 pub fn mark_at(r: Rect) -> Pos2 {
-    r.left_top() + vec2(29.0, 22.5)
+    r.left_top() + vec2(29.0, 23.0)
 }
 
 /// Makes the strip drag the window and puts the window buttons on it. Returns what is left of the strip.
@@ -131,7 +134,7 @@ impl App {
         left.allocate_exact_size(vec2(26.0, 20.0), Sense::hover());
         // while the intro flies the logo here, it draws it
         if self.intro.is_none() {
-            intro::mark(left.painter(), mark_at(r), 1.0, p, 1.0, 1.0);
+            self.logo.draw(left.painter(), mark_at(r), logo, 1.0);
         }
         left.add_space(8.0);
         let word = if self.cfg.side { "Hide sidebar" } else { "Show sidebar" };

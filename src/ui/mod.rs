@@ -29,6 +29,7 @@ use crate::proc::{self, Job, Wake};
 use crate::snap::{Change, Snap};
 use crate::store::{self, Cfg, Log};
 pub use intro::Intro;
+use intro::{Logo, glide, soft, span};
 use parts::{Look, btn, ease, say};
 use theme::{Pal, bold, med, reg};
 
@@ -52,6 +53,7 @@ pub enum Relay {
 pub struct App {
     /// on screen instead of the app while the start animation or the setup runs
     pub intro: Option<Intro>,
+    pub logo: Logo,
     pub cfg: Cfg,
     pub core: Core,
     pub tab: Tab,
@@ -112,6 +114,7 @@ impl App {
         };
         let mut app = Self {
             intro,
+            logo: Logo::new(ctx),
             core,
             tab: Tab::Session,
             status: Arc::new(Mutex::new([Status::Checking, Status::Checking, Status::Checking])),
@@ -528,6 +531,9 @@ impl eframe::App for App {
             return shell::edges(&ctx);
         }
         let open = ease(ctx.animate_bool_with_time(egui::Id::unique("side-open"), self.cfg.side, if still { 0.0 } else { 0.2 }));
+        // after the intro the sidebar slides in and the page rises
+        let entered = self.entered();
+        let open = open * glide(span(entered, 0.1, 0.8));
         ui.painter().rect_filled(ui.max_rect(), 0, p.shell);
         let bare = |p: Panel| p.resizable(false).show_separator_line(false).frame(Frame::NONE);
         bare(Panel::top("title").exact_size(shell::tall)).show(ui, |ui| self.title_bar(ui, &p, open));
@@ -546,9 +552,11 @@ impl eframe::App for App {
         let page = Frame::new().fill(p.bg).stroke(egui::Stroke::new(1.0, p.line)).corner_radius(12).outer_margin(gap);
         egui::CentralPanel::no_frame().frame(page).show(ui, |ui| {
             let t = if still { 1.0 } else { ease((now - self.tab_at) as f32 / 0.22) };
-            if t < 1.0 {
+            let rise = 26.0 * (1.0 - glide(span(entered, 0.15, 1.0)));
+            let t = t.min(soft(span(entered, 0.15, 0.7)));
+            if t < 1.0 || rise > 0.0 {
                 ui.set_opacity(t);
-                ui.add_space(10.0 * (1.0 - t));
+                ui.add_space((10.0 * (1.0 - t)).max(rise));
                 ctx.request_repaint();
             }
             match self.tab {

@@ -8,7 +8,7 @@ use egui_phosphor::regular as ic;
 
 use super::App;
 use super::home::{access, status_word};
-use super::intro::{lower, ramp, soft};
+use super::intro::{lower, soft};
 use super::parts::{Look, btn, ease, field, mix, say, switch};
 use super::theme::{Pal, bold, day, med, mono, night, reg};
 use crate::agent::{Access, kinds};
@@ -29,11 +29,8 @@ fn big_btn(ui: &mut Ui, p: &Pal, name: &str) -> bool {
     res.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
     let hot = ui.ctx().animate_bool_with_time(res.id, res.hovered() || res.has_focus(), 0.16);
     let paint = ui.painter();
-    for i in 0..4 {
-        let grow = hot * (3.0 + i as f32 * 4.0);
-        paint.rect_filled(r.expand(grow), r.height(), ramp(0.5).gamma_multiply(hot * 0.09));
-    }
-    paint.rect_filled(r.shrink(res.is_pointer_button_down_on() as u8 as f32), r.height(), p.main);
+    let r = r.shrink(res.is_pointer_button_down_on() as u8 as f32);
+    paint.rect_filled(r, 12, mix(p.main, p.muted, hot * 0.25));
     paint.galley(r.center() - g.size() / 2.0, g, p.ink);
     res.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
@@ -126,9 +123,7 @@ fn tiny_app(paint: &Painter, r: Rect, q: &Pal) {
 fn terminal(paint: &Painter, r: Rect, p: &Pal, word: &str, t: f32) {
     let f = r.shrink2(vec2(16.0, 16.0));
     paint.rect(f, 9, p.panel, Stroke::new(1.0, p.line), StrokeKind::Inside);
-    for (i, c) in [p.bad, p.you, p.ok].into_iter().enumerate() {
-        paint.circle_filled(f.min + vec2(13.0 + i as f32 * 11.0, 12.0), 3.0, c.gamma_multiply(0.8));
-    }
+    bar(paint, f.min + vec2(13.0, 10.0), 34.0, p.line);
     let t = t % 4.6;
     let n = ((t - 0.4).max(0.0) * 9.0) as usize;
     let typed: String = word.chars().take(n).collect();
@@ -287,7 +282,7 @@ impl App {
         let (step, age, dir) = (i.step, i.step_t, i.dir);
         let r = ui.max_rect();
         let top = match step {
-            0 => r.center().y + 6.0,
+            0 => r.center().y + 14.0,
             last => r.top() + 150.0 + lower(r) * 0.7,
             _ => r.top() + 104.0 + lower(r),
         };

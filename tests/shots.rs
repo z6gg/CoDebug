@@ -188,7 +188,7 @@ fn start() {
             n += 1;
             h.render().expect("render").save(format!("shots/{name}-{n:02}.png")).unwrap();
         };
-        for steps in [10, 10, 12, 5, 8, 14, 30] {
+        for steps in [7, 3, 4, 8, 6, 12, 36] {
             snap(&mut h, steps);
         }
         for b in ["Get started", "Continue", "Continue", "Continue", "Continue"] {
@@ -196,7 +196,7 @@ fn start() {
             snap(&mut h, 44);
         }
         h.get_by_label("Open CoDebug").click();
-        for steps in [8, 5, 5, 5, 14] {
+        for steps in [6, 3, 4, 5, 14] {
             snap(&mut h, steps);
         }
     };
