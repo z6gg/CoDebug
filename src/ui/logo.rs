@@ -23,23 +23,34 @@ pub struct Duo {
     size: Glider,
     /// how far apart they are on top of that, in parts of the logo
     gap: Glider,
+    /// which trip this is, and where that leaves the count of loops
+    trip: usize,
+    loops: f32,
     /// how often each has gone round. Yours leads by a little and is the first to rest
     you: Glider,
     friend: Glider,
 }
 
 impl Duo {
-    pub fn new(at: Pos2, size: f32, turn: f32) -> Self {
-        let [x, y, size, gap, turn] = [at.x, at.y, size, 0.0, turn].map(Glider::new);
-        Self { x, y, size, gap, you: turn, friend: turn }
+    pub fn new(at: Pos2, size: f32, trip: usize) -> Self {
+        let [x, y, size, zero] = [at.x, at.y, size, 0.0].map(Glider::new);
+        Self { x, y, size, gap: zero, trip, loops: 0.0, you: zero, friend: zero }
     }
 
     /// Still far from each other, for the start.
     pub fn apart(at: Pos2, size: f32) -> Self {
-        Self { gap: Glider::new(1.0), ..Self::new(at, size * 0.8, -1.25) }
+        let turn = Glider::new(-1.25);
+        Self { gap: Glider::new(1.0), you: turn, friend: turn, ..Self::new(at, size * 0.8, 1) }
     }
 
-    pub fn go(&mut self, to: Pos2, size: f32, turn: f32, dt: f32, stiff: f32) {
+    /// A new number for the trip means one more loop, rolling the way they travel:
+    /// with the clock to the right, against it to the left.
+    pub fn go(&mut self, to: Pos2, size: f32, trip: usize, dt: f32, stiff: f32) {
+        if trip != self.trip {
+            self.trip = trip;
+            self.loops += if to.x < self.x.at - 1.0 { -1.0 } else { 1.0 };
+        }
+        let turn = self.loops;
         self.x.go(to.x, dt, stiff);
         self.y.go(to.y, dt, stiff);
         self.size.go(size, dt, stiff);
@@ -102,7 +113,7 @@ impl Logo {
 
     /// At rest.
     pub fn draw(&self, paint: &Painter, at: Pos2, size: f32, k: f32) {
-        self.duo(paint, &Duo::new(at, size, 0.0), k);
+        self.duo(paint, &Duo::new(at, size, 0), k);
     }
 
     /// On the way.
@@ -185,27 +196,33 @@ fn behind(paint: &Painter, set: &[TextureHandle], r: Rect, you: Rect, k: f32) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn they_circle_one_middle() {
-        let (from, to) = (pos2(29.0, 23.0), pos2(610.0, 400.0));
-        let mut d = Duo::new(from, 22.0, 0.0);
+    /// Goes from one place to the other and returns how far round they went.
+    fn trip(from: Pos2, to: Pos2, sizes: (f32, f32)) -> f32 {
+        let mut d = Duo::new(from, sizes.0, 0);
         let at = |d: &Duo| {
             let mid = pos2(d.x.at, d.y.at);
             d.tiles().map(|r| (r.center() - mid).angle())
         };
-        let (mut was, mut round, mut clear) = (at(&d)[0], 0.0, 0);
+        let (mut was, mut round, mut clear) = (at(&d)[0], 0.0_f32, 0);
         for _ in 0..180 {
-            d.go(to, 104.0, 1.0, 1.0 / 60.0, 7.5);
+            d.go(to, sizes.1, 1, 1.0 / 60.0, 7.5);
             let [you, friend] = at(&d);
             let apart = (you - friend).rem_euclid(TAU);
             assert!((apart - TAU / 2.0).abs() < 0.6, "not opposite each other: {apart}");
             let step = (you - was + TAU / 2.0).rem_euclid(TAU) - TAU / 2.0;
-            assert!(step > -0.001, "goes back");
+            assert!(step * round >= -0.001, "goes back");
             (was, round) = (you, round + step);
             let [a, b] = d.tiles();
             clear += !a.intersects(b) as usize;
         }
-        assert!((round - TAU).abs() < 0.02, "one whole loop, not {round}");
         assert!(clear > 20 && d.still());
+        round / TAU
+    }
+
+    #[test]
+    fn they_circle_one_middle_the_way_they_travel() {
+        let (corner, mid) = (pos2(29.0, 23.0), pos2(610.0, 400.0));
+        assert!((trip(corner, mid, (22.0, 104.0)) - 1.0).abs() < 0.01);
+        assert!((trip(mid, corner, (148.0, 22.0)) + 1.0).abs() < 0.01);
     }
 }

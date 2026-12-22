@@ -74,12 +74,12 @@ impl Intro {
     }
 
     fn place(&mut self, r: Rect, dt: f32, still: bool) {
-        // one time around for each trip. It leaves the middle before it has quite stopped there
-        let (y, size, turn, word, glow) = match self.step {
-            0 if !self.full || self.t < met + 0.45 => (r.center().y - 34.0, 148.0, 0.0, 1.0, 1.0),
-            0 => (r.center().y - 138.0, 124.0, 1.0, 1.0, 1.0),
-            5 => (r.top() + 104.0 + lower(r) * 0.7, 76.0, 3.0, 0.0, 0.85),
-            _ => (r.top() + 74.0 + lower(r) - 6.0, 52.0, 2.0, 0.0, 0.5),
+        // one loop for each trip. It leaves the middle before it has quite stopped there
+        let (y, size, trip, word, glow) = match self.step {
+            0 if !self.full || self.t < met + 0.45 => (r.center().y - 34.0, 148.0, 1, 1.0, 1.0),
+            0 => (r.center().y - 138.0, 124.0, 2, 1.0, 1.0),
+            5 => (r.top() + 104.0 + lower(r) * 0.7, 76.0, 4, 0.0, 0.85),
+            _ => (r.top() + 74.0 + lower(r) - 6.0, 52.0, 3, 0.0, 0.5),
         };
         if still || self.y.at.is_nan() {
             (self.y, self.size) = (Glider::new(y), Glider::new(size));
@@ -88,16 +88,16 @@ impl Intro {
         self.size.go(size, dt, pace);
         let at = pos2(r.center().x, y);
         if still {
-            self.logo = Some(Duo::new(at, size, turn));
+            self.logo = Some(Duo::new(at, size, trip));
         }
         // the setup that is run again takes the logo out of the title bar
         let logo = self.logo.get_or_insert_with(|| match self.t < 1.0 {
             true => Duo::apart(at, size),
-            false => Duo::new(shell::mark_at(r), shell::logo, turn - 1.0),
+            false => Duo::new(shell::mark_at(r), shell::logo, 0),
         });
         match self.out {
-            Some(_) => logo.go(shell::mark_at(r), shell::logo, turn + 1.0, dt, pace),
-            None => logo.go(at, size, turn, dt, pace),
+            Some(_) => logo.go(shell::mark_at(r), shell::logo, 5, dt, pace),
+            None => logo.go(at, size, trip, dt, pace),
         }
         let dt = if still { 9.0 } else { dt };
         let near = |speed: f32| 1.0 - (-dt * speed).exp();
@@ -278,8 +278,8 @@ impl App {
         paint.rect_filled(r, 0, p.bg.gamma_multiply(veil));
         lights(&paint, r, p, 3.0 + t, 1.0, 0.8 * soft(span(t, 0.0, 0.8)) * (1.0 - soft(span(t, 1.1, bye - 0.05))));
 
-        let d = self.exit.get_or_insert_with(|| Duo::new(shell::mark_at(r), shell::logo, 0.0));
-        d.go(r.center(), 104.0, 1.0, dt, 7.5);
+        let d = self.exit.get_or_insert_with(|| Duo::new(shell::mark_at(r), shell::logo, 0));
+        d.go(r.center(), 104.0, 1, dt, 7.5);
         self.logo.duo(&paint, d, 1.0 - soft(span(t, 1.5, 1.85)));
     }
 
