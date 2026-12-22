@@ -60,7 +60,7 @@ pub fn kill_tree(pid: Option<u32>) {
     {
         // the whole group: first a request, then by force
         let _ = std::process::Command::new("sh")
-            .args(["-c", "kill -TERM -- -$0; sleep 2; kill -KILL -- -$0", &pid.to_string()])
+            .args(["-c", "kill -s TERM -- -$0; sleep 2; kill -s KILL -- -$0", &pid.to_string()])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn();
