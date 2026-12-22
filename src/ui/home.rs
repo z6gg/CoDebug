@@ -2,8 +2,10 @@ use eframe::egui::{self, Align, Frame, Key, Label, Layout, RichText, ScrollArea,
 use egui_phosphor::regular as ic;
 
 use super::glow::Glow;
+use super::glow::ring;
 use super::intro::soft;
-use super::parts::{Look, btn, btn_on, card, chip, column, composer, edit, menu, pick, say, title};
+use super::motion::{arrive, grow, hop_from, swap};
+use super::parts::{Look, btn, btn_on, card, chip, column, composer, edit, menu, pick, say, shimmer, title};
 use super::theme::{Pal, bold, med, mono, reg};
 use super::{App, Relay};
 use crate::agent::{Access, Status, kinds};
@@ -40,33 +42,20 @@ impl App {
             ui.add_space(((ui.available_height() - 470.0) * 0.45).max(28.0));
             Frame::new().inner_margin(egui::Margin::symmetric(24, 0)).show(ui, |ui| {
                 column(ui, 700.0, |ui| {
-                    self.step(ui, 0, |_, ui| {
+                    arrive(ui, |ui| {
                         ui.vertical_centered(|ui| {
                             say(ui, "What should we work on together?", bold(28.0), p.text);
                             say(ui, "Your agent and your friend's agent team up on it, across both PCs.", reg(14.5), p.muted);
                         });
                     });
                     ui.add_space(18.0);
-                    self.step(ui, 1, |app, ui| app.start_form(ui, p));
+                    arrive(ui, |ui| self.start_form(ui, p));
                     ui.add_space(32.0);
-                    self.step(ui, 2, |app, ui| app.join_form(ui, p));
+                    arrive(ui, |ui| self.join_form(ui, p));
                     ui.add_space(18.0);
-                    self.step(ui, 3, |app, ui| app.reach(ui, p));
+                    arrive(ui, |ui| self.reach(ui, p));
                 });
             });
-        });
-    }
-
-    /// The parts of the page show up one after the other.
-    fn step(&mut self, ui: &mut Ui, n: usize, add: impl FnOnce(&mut Self, &mut Ui)) {
-        let late = 0.08 * n as f32 + if self.intro.is_some() { 0.35 } else { 0.0 };
-        let t = (ui.input(|i| i.time) - self.tab_at) as f32 - late;
-        ui.scope(|ui| {
-            if t < 0.45 && !self.cfg.still {
-                ui.multiply_opacity(soft(t / 0.45));
-                ui.ctx().request_repaint();
-            }
-            add(self, ui);
         });
     }
 
@@ -86,12 +75,14 @@ impl App {
     }
 
     fn start_form(&mut self, ui: &mut Ui, p: &Pal) {
-        if let Some(e) = self.core.state.lock().unwrap().err.clone() {
+        let err = self.core.state.lock().unwrap().err.clone();
+        grow(ui, egui::Id::unique("start-err"), p.still, |ui| {
+            let Some(e) = &err else { return };
             Frame::new().fill(p.bad_dim).corner_radius(12).inner_margin(14).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                say(ui, &e, reg(14.0), p.bad);
+                say(ui, e, reg(14.0), p.bad);
             });
-        }
+        });
         let id = egui::Id::unique("task");
         let why = self.missing(true);
         composer(ui, p, id, 1.0, |ui| {
@@ -113,6 +104,7 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let b = btn_on(ui, p, Look::Main, "", "Start session", why.is_none());
                     let hit = b.clicked();
+                    self.eager = why.is_none() && b.hovered();
                     if let Some(w) = why {
                         b.on_hover_text(w);
                     }
@@ -122,7 +114,7 @@ impl App {
                 });
             });
         });
-        self.agent_help(ui, p);
+        grow(ui, egui::Id::unique("start-help"), p.still, |ui| self.agent_help(ui, p));
     }
 
     /// What is in the way when the chosen agent can't be used yet, and the button that fixes it.
@@ -226,7 +218,7 @@ impl App {
                 });
             ((), res.response.rect)
         });
-        match why {
+        grow(ui, egui::Id::unique("join-err"), p.still, |ui| match why {
             _ if self.code_in.is_empty() => {}
             _ if !ok => {
                 say(ui, "That is not a whole invite code yet.", reg(13.0), p.bad);
@@ -235,7 +227,7 @@ impl App {
                 say(ui, w, reg(13.0), p.muted);
             }
             None => {}
-        }
+        });
     }
 
     /// One line that says how a friend can get through to this PC.
@@ -312,17 +304,25 @@ impl App {
                 let mut wire = ui.new_child(UiBuilder::new().max_rect(r));
                 super::wire::show(&mut wire, p, &self.core.state.lock().unwrap(), &ready, &[], self.cfg.still);
                 ui.add_space(28.0);
-                match phase {
+                let part = std::mem::discriminant(phase);
+                swap(ui, egui::Id::unique("wait"), part, 14.0, p.still, |ui| match phase {
                     Phase::Inviting { code, relay } => {
                         title(ui, p, "Send this code to your friend");
                         say(ui, "They paste it into CoDebug on their PC. It lets one person in, for this session only, so send it privately.", reg(15.0), p.muted);
                         ui.add_space(12.0);
-                        Frame::new().fill(p.panel).stroke(Stroke::new(1.0, p.line)).corner_radius(12).inner_margin(16).show(ui, |ui| {
+                        // the code writes itself into the box
+                        let key = egui::Id::unique(("code", code));
+                        let k = hop_from(ui.ctx(), key, 0.0, 1.0, 1.1, 1.0, p.still).clamp(0.0, 1.0);
+                        let n = code.char_indices().nth((k * code.chars().count() as f32) as usize).map_or(code.len(), |c| c.0);
+                        let res = Frame::new().fill(p.panel).stroke(Stroke::new(1.0, p.line)).corner_radius(12).inner_margin(16).show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            let mut job = egui::text::LayoutJob::simple(code.clone(), mono(13.0), p.friend, ui.available_width());
+                            let mut job = egui::text::LayoutJob::simple(code[..n].to_owned(), mono(13.0), p.friend, ui.available_width());
+                            job.append(&code[n..], 0.0, egui::TextFormat::simple(mono(13.0), p.line));
                             job.wrap.break_anywhere = true;
                             ui.add(Label::new(ui.painter().layout_job(job)));
                         });
+                        let flash = (1.0 - (now - self.copied) as f32 / 1.2).clamp(0.0, 1.0);
+                        ring(ui, p, res.response.rect, 12.0, 0.6 * k + 0.7 * soft(flash));
                         if !relay {
                             ui.add_space(4.0);
                             say(ui, "The internet relay is not reachable from here, so your friend has to be on the same Radmin VPN, Tailscale or Wi-Fi network.", reg(14.0), p.bad);
@@ -343,7 +343,8 @@ impl App {
                     }
                     other => {
                         let join = *other == Phase::Joining;
-                        title(ui, p, if join { "Looking for your friend's PC" } else { "Opening a private link" });
+                        let word = if join { "Looking for your friend's PC" } else { "Opening a private link" };
+                        shimmer(ui, p, word, bold(24.0), 560.0);
                         let hint = if join { "Trying every way there is to reach it. This can take up to a minute." } else { "This takes a few seconds." };
                         say(ui, hint, reg(15.0), p.muted);
                         ui.add_space(12.0);
@@ -351,7 +352,7 @@ impl App {
                             self.core.act(Do::Reset);
                         }
                     }
-                }
+                });
             });
         });
     }

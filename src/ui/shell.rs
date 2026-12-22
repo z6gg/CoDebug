@@ -6,7 +6,7 @@ use eframe::egui::{
 };
 use egui_phosphor::regular as ic;
 
-use super::motion::{flow, stretch};
+use super::motion::{flow, hop, hop_from, stretch, swap, tone};
 use super::parts::{Look, btn, cut, icon_btn, mix, nav, nav_row, say};
 use super::theme::{Pal, med, reg};
 use super::{App, Relay, Tab, history, intro};
@@ -31,7 +31,7 @@ fn win_btn(ui: &mut Ui, p: &Pal, w: Win, big: bool) -> bool {
         Win::Close => "Close window",
     };
     res.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
-    let hot = ui.ctx().animate_bool_with_time(res.id, res.hovered(), 0.1);
+    let hot = flow(ui, res.id, res.hovered(), 0.16);
     let (fill, ink) = if w == Win::Close { (Color32::from_rgb(196, 43, 28), Color32::WHITE) } else { (p.raised, p.text) };
     let paint = ui.painter();
     paint.rect_filled(r, 0, fill.gamma_multiply(hot));
@@ -126,10 +126,15 @@ impl App {
         let r = ui.max_rect();
         let mut right = window_bar(ui, p, r);
         right.add_space(8.0);
-        if self.live() {
-            if btn(&mut right, p, Look::Bad, "", "End session").clicked() {
-                self.core.act(Do::End);
-            }
+        let live = self.live();
+        let k = flow(ui, Id::unique("end-seen"), live, 0.3);
+        if k > 0.0 {
+            right.scope(|ui| {
+                ui.multiply_opacity(k);
+                if btn(ui, p, Look::Bad, "", "End session").clicked() && live {
+                    self.core.act(Do::End);
+                }
+            });
             right.add_space(10.0);
         }
         self.link_word(&mut right, p);
@@ -163,13 +168,18 @@ impl App {
             Tab::History => self.logs.iter().flatten().nth(self.log_at).map_or("Past session".into(), |l| l.task.clone()),
             Tab::Settings => "Settings".into(),
         };
-        let paint = ui.painter();
-        let mut x = x;
-        if let Some(d) = dir.filter(|_| self.tab != Tab::Settings) {
-            x = cut(paint, pos2(x, r.center().y), (end - x) * 0.4, &d, reg(13.5), p.muted).right() + 8.0;
-            x = cut(paint, pos2(x, r.center().y), 12.0, "/", reg(13.5), p.faint).right() + 8.0;
-        }
-        cut(paint, pos2(x, r.center().y), end - x, &page, med(13.5), p.text);
+        let spot = Rect::from_min_max(pos2(x, r.top()), pos2(end.max(x), r.bottom()));
+        let mut c = ui.new_child(UiBuilder::new().max_rect(spot));
+        let dir = dir.filter(|_| self.tab != Tab::Settings);
+        swap(&mut c, Id::unique("page-name"), (&dir, &page), 7.0, p.still, |ui| {
+            let paint = ui.painter();
+            let mut x = x;
+            if let Some(d) = &dir {
+                x = cut(paint, pos2(x, r.center().y), (end - x) * 0.4, d, reg(13.5), p.muted).right() + 8.0;
+                x = cut(paint, pos2(x, r.center().y), 12.0, "/", reg(13.5), p.faint).right() + 8.0;
+            }
+            cut(paint, pos2(x, r.center().y), end - x, &page, med(13.5), p.text);
+        });
     }
 
     /// How we are connected, in a few words.
@@ -188,12 +198,18 @@ impl App {
             }
         };
         let g = ui.painter().layout_no_wrap(word.clone(), reg(12.5), p.muted);
-        let (r, res) = ui.allocate_exact_size(vec2(g.size().x + 32.0, 28.0), Sense::click());
+        let wide = hop(ui.ctx(), Id::unique("link-wide"), g.size().x + 32.0, 0.3, 1.0, p.still);
+        let (r, res) = ui.allocate_exact_size(vec2(wide, 28.0), Sense::click());
         res.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Connection: {word}")));
-        let hot = ui.ctx().animate_bool_with_time(res.id, res.hovered() || res.has_focus(), 0.12);
+        let hot = flow(ui, res.id, res.hovered() || res.has_focus(), 0.16);
         ui.painter().rect_filled(r, 9, p.raised.gamma_multiply(hot));
-        ui.painter().circle_filled(pos2(r.left() + 12.0, r.center().y), 3.5, c);
-        ui.painter().galley(pos2(r.left() + 22.0, r.center().y - g.size().y / 2.0), g, p.muted);
+        ui.painter().circle_filled(pos2(r.left() + 12.0, r.center().y), 3.5, tone(ui.ctx(), Id::unique("link-dot"), c));
+        let mut inner = ui.new_child(UiBuilder::new().max_rect(r));
+        // the time in ms changes all the time, that is no reason to move
+        let part = word.split(',').next().unwrap_or_default().to_owned();
+        swap(&mut inner, Id::unique("link-word"), part, 6.0, p.still, |ui| {
+            ui.painter().galley(pos2(r.left() + 22.0, r.center().y - g.size().y / 2.0), g, p.muted);
+        });
         if res.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             self.go_to(Tab::Settings, ui.input(|i| i.time));
         }
@@ -265,7 +281,9 @@ impl App {
                 }
                 for (n, l) in logs.iter().enumerate() {
                     let on = self.tab == Tab::History && self.log_at == n;
+                    let k = hop_from(ui.ctx(), Id::unique(("log", l.at)), 0.0, 1.0, 0.45, 1.0, p.still);
                     ui.push_id(l.at, |ui| {
+                        ui.multiply_opacity(k);
                         if nav(ui, p, "", &l.task, &history::ago(l.at), on, false) {
                             hit = Some(n);
                         }

@@ -14,6 +14,7 @@ mod setup;
 mod shell;
 mod text;
 mod theme;
+mod tide;
 mod wire;
 
 use std::path::{Path, PathBuf};
@@ -21,7 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align2, Frame, Key, Modal, Panel, Sense, Ui, ViewportCommand, vec2};
+use eframe::egui::{self, Align2, Frame, Key, Panel, Sense, Ui, ViewportCommand, vec2};
 use egui_phosphor::regular as ic;
 
 use crate::agent::{Kind, Status, kinds};
@@ -35,7 +36,7 @@ use intro::{Logo, glide, soft, span};
 use parts::{Look, btn, ease, say};
 use theme::{Pal, bold, med, reg};
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Hash)]
 pub enum Tab {
     Session,
     Files,
@@ -93,6 +94,14 @@ pub struct App {
     /// when to read the saved sessions again, after one was started or ended
     reload: f64,
     was_live: bool,
+    /// when the friend came in, and when the work was done
+    met_at: f64,
+    done_at: Option<f64>,
+    tide: tide::Tide,
+    /// the mouse is on the start button
+    eager: bool,
+    /// which page is up
+    scene: (Tab, u8, usize),
     task: Option<(Kind, Job)>,
     typed: String,
     consent: Option<Kind>,
@@ -100,7 +109,7 @@ pub struct App {
     asked_dir: Option<mpsc::Receiver<Option<PathBuf>>>,
     toast: Option<(String, f64)>,
     leaving: bool,
-    styled: Option<bool>,
+    styled: Option<f32>,
     saved: String,
     probe: bool,
 }
@@ -154,6 +163,11 @@ impl App {
             log_at: 0,
             reload: 0.0,
             was_live: false,
+            met_at: -9.0,
+            done_at: None,
+            tide: Default::default(),
+            eager: false,
+            scene: (Tab::Session, 0, 0),
             task: None,
             typed: String::new(),
             consent: None,
@@ -196,8 +210,9 @@ impl App {
         });
     }
 
-    fn pal(&self) -> Pal {
-        Pal { still: self.cfg.still, ..if self.cfg.light { theme::day } else { theme::night } }
+    fn pal(&self, ctx: &egui::Context) -> Pal {
+        let t = motion::hop(ctx, egui::Id::unique("theme"), self.cfg.light as u8 as f32, 0.4, 1.0, self.cfg.still);
+        Pal::between(t.clamp(0.0, 1.0), self.cfg.still)
     }
 
     pub fn agent_status(&self, k: Kind) -> Status {
@@ -246,6 +261,22 @@ impl App {
         self.asked_dir = Some(rx);
     }
 
+    /// How high the light at the bottom of the page stands, and how strong it is.
+    fn swell(&self, act: u8, now: f64) -> (f32, f32) {
+        let mood = self.core.state.lock().unwrap().mood;
+        match (self.tab, act) {
+            (Tab::Session, 0) if self.eager => (0.12, 0.7),
+            (Tab::Session, 1) => (0.5, 1.0),
+            // a last swell when both are in, then it makes room for the words
+            (Tab::Session, 2) if now - self.met_at < 1.1 => (0.72, 1.2),
+            (Tab::Session, 2) if self.done_at.is_some_and(|t| now - t < 2.6) => (0.42, 0.9),
+            (Tab::Session, 2) if self.live() && mood == Mood::Working => (0.22, 0.5),
+            (Tab::Files | Tab::Changes | Tab::Run, _) if self.folder().is_none() => (0.26, 0.6),
+            (Tab::Changes, _) if self.changes.lock().unwrap().is_empty() => (0.26, 0.6),
+            _ => (0.0, 0.0),
+        }
+    }
+
     fn need_folder(&mut self, ui: &mut Ui, p: &Pal) {
         ui.add_space(ui.available_height() * 0.32);
         ui.vertical_centered(|ui| {
@@ -288,9 +319,12 @@ impl App {
     }
 
     fn tick(&mut self, ctx: &egui::Context, now: f64) {
-        if self.styled != Some(self.cfg.light) {
-            theme::style(ctx, &self.pal());
-            self.styled = Some(self.cfg.light);
+        let p = self.pal(ctx);
+        // the text colour stands for how far the change of theme is
+        let look = p.text.r() as f32;
+        if self.styled != Some(look) {
+            theme::style(ctx, &p);
+            self.styled = Some(look);
         }
         if let Some(rx) = &self.asked_dir
             && let Ok(d) = rx.try_recv()
@@ -336,10 +370,14 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
         }
         self.asks = wants;
+        self.done_at = (st.phase == Phase::Live && st.mood == Mood::Solved).then(|| self.done_at.unwrap_or(now));
         self.pulses.retain(|(t, _)| now - t < wire::flight);
         let live = st.phase == Phase::Live;
         if live != self.was_live {
             self.was_live = live;
+            if live {
+                self.met_at = now;
+            }
             self.reload = now + 0.6;
             ctx.request_repaint_after_secs(0.7);
         }
@@ -401,7 +439,7 @@ impl App {
         let frame = Frame::new().fill(p.panel).stroke(egui::Stroke::new(1.0, p.line)).corner_radius(14).inner_margin(24);
         if let Some(k) = self.consent {
             let (mut yes, mut no) = (false, false);
-            let m = Modal::new(egui::Id::unique("consent")).frame(frame).show(ctx, |ui| {
+            let m = motion::dialog(ctx, "consent", frame, p.still, |ui| {
                 ui.set_width(420.0);
                 say(ui, &format!("Install {}?", k.name()), bold(20.0), p.text);
                 say(
@@ -429,7 +467,7 @@ impl App {
             // sign in pages are printed as a link in case the browser did not open
             let link = lines.split_whitespace().find(|w| w.starts_with("https://")).map(str::to_owned);
             let mut close = false;
-            Modal::new(egui::Id::unique("task-box")).frame(frame).show(ctx, |ui| {
+            motion::dialog(ctx, "task-box", frame, p.still, |ui| {
                 ui.set_width(560.0);
                 ui.horizontal(|ui| {
                     if over.is_none() {
@@ -493,7 +531,7 @@ impl App {
         if self.leaving {
             let n = self.files.dirty();
             let (mut save, mut drop_, mut stay) = (false, false, false);
-            Modal::new(egui::Id::unique("leave")).frame(frame).show(ctx, |ui| {
+            motion::dialog(ctx, "leave", frame, p.still, |ui| {
                 ui.set_width(400.0);
                 say(ui, "Save before closing?", bold(20.0), p.text);
                 say(ui, &format!("{n} {} unsaved changes.", if n == 1 { "file has" } else { "files have" }), reg(14.0), p.muted);
@@ -525,7 +563,7 @@ impl App {
                     .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -30.0 + 18.0 * (1.0 - y)))
                     .interactable(false)
                     .show(ctx, |ui| {
-                        ui.set_opacity(t);
+                        ui.multiply_opacity(t);
                         Frame::new().fill(p.text).corner_radius(9).inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
                             ui.label(egui::RichText::new(s).font(med(14.0)).color(p.bg));
                         });
@@ -551,11 +589,12 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         let now = ui.input(|i| i.time);
         self.tick(&ctx, now);
-        let p = self.pal();
+        let p = self.pal(&ctx);
         let still = self.cfg.still;
         if self.intro_page(ui, &p, now) {
             self.tab_at = now;
             self.popups(&ctx, &p, now);
+            motion::leftovers(&ctx, still);
             return shell::edges(&ctx, &p);
         }
         let open = motion::hop(&ctx, egui::Id::unique("side-open"), self.cfg.side as u8 as f32, 0.3, 0.85, still);
@@ -580,32 +619,43 @@ impl eframe::App for App {
         let gap = egui::Margin { left: (8.0 * (1.0 - open)) as i8, right: 8, top: 0, bottom: 8 };
         let page = Frame::new().fill(p.bg).stroke(egui::Stroke::new(1.0, p.line)).corner_radius(12).outer_margin(gap);
         egui::CentralPanel::no_frame().frame(page).show(ui, |ui| {
-            let t = if still { 1.0 } else { ease((now - self.tab_at) as f32 / 0.22) };
+            let phase = self.core.state.lock().unwrap().phase.clone();
+            let act = match phase {
+                Phase::Idle => 0,
+                Phase::Opening | Phase::Joining | Phase::Inviting { .. } => 1,
+                Phase::Live | Phase::Ended => 2,
+            };
+            let scene = match self.tab {
+                Tab::Session => (Tab::Session, act, 0),
+                Tab::History => (Tab::History, 0, self.log_at),
+                t => (t, self.folder().is_some() as u8, 0),
+            };
+            if scene != self.scene {
+                (self.scene, self.tab_at) = (scene, now);
+            }
+            // the parts of the page come in once the intro is out of the way
+            motion::opened(&ctx, self.tab_at + if self.intro.is_some() { 0.35 } else { 0.0 }, still);
+            self.tide.go(ui, self.swell(act, now), still);
+            self.tide.draw(ui.painter(), ui.max_rect(), 11.0, &p);
+
             let rise = 26.0 * (1.0 - glide(span(entered, 0.1, 0.75))).max(leave);
-            let t = t.min(soft(span(entered, 0.1, 0.5))) * (1.0 - leave);
-            if t < 1.0 || rise > 0.0 {
-                ui.set_opacity(t);
-                ui.add_space((10.0 * (1.0 - t)).max(rise));
-                ctx.request_repaint();
-            }
-            match self.tab {
-                Tab::Session => {
-                    let phase = self.core.state.lock().unwrap().phase.clone();
-                    match phase {
-                        Phase::Idle => self.home_page(ui, &p),
-                        Phase::Opening | Phase::Joining => self.wait_page(ui, &p, &phase, now),
-                        Phase::Inviting { .. } => self.wait_page(ui, &p, &phase, now),
-                        Phase::Live | Phase::Ended => self.session_page(ui, &p, now),
-                    }
-                }
-                Tab::Files => self.files_page(ui, &p, now),
-                Tab::Changes => self.changes_page(ui, &p, now),
-                Tab::Run => self.run_page(ui, &p, now),
-                Tab::History => self.history_page(ui, &p, now),
-                Tab::Settings => self.settings_page(ui, &p),
-            }
+            let seen = soft(span(entered, 0.1, 0.5)) * (1.0 - leave);
+            motion::moved(ui, motion::down(rise), |ui| {
+                ui.multiply_opacity(seen);
+                motion::swap(ui, egui::Id::unique("page"), scene, 14.0, still, |ui| match self.tab {
+                    Tab::Session if act == 0 => self.home_page(ui, &p),
+                    Tab::Session if act == 1 => self.wait_page(ui, &p, &phase, now),
+                    Tab::Session => self.session_page(ui, &p, now),
+                    Tab::Files => self.files_page(ui, &p, now),
+                    Tab::Changes => self.changes_page(ui, &p, now),
+                    Tab::Run => self.run_page(ui, &p, now),
+                    Tab::History => self.history_page(ui, &p, now),
+                    Tab::Settings => self.settings_page(ui, &p),
+                });
+            });
         });
         self.popups(&ctx, &p, now);
+        motion::leftovers(&ctx, still);
         self.curtain(&ctx, &p);
         self.farewell(&ctx, &p);
         shell::edges(&ctx, &p);

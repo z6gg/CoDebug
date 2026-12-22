@@ -2,7 +2,9 @@ use eframe::egui::{self, Frame, Key, Label, RichText, ScrollArea, Ui};
 use egui_phosphor::regular as ic;
 
 use super::App;
-use super::parts::{Look, btn_on, field, say, spinner};
+use super::glow::ring;
+use super::motion::{flow, swap};
+use super::parts::{Look, btn_on, field, say, shimmer, spinner};
 use super::theme::{Pal, mono, reg};
 use crate::core::Do;
 use crate::proc;
@@ -44,7 +46,7 @@ impl App {
             }
             ui.add_space(4.0);
             let foot = 56.0;
-            Frame::new().fill(p.panel).corner_radius(12).inner_margin(16).show(ui, |ui| {
+            let res = Frame::new().fill(p.panel).corner_radius(12).inner_margin(16).show(ui, |ui| {
                 let size = ui.available_size() - egui::vec2(0.0, foot);
                 ui.set_min_size(size);
                 ui.set_max_height(size.y);
@@ -63,6 +65,8 @@ impl App {
                     }
                 });
             });
+            // the light goes around it for as long as the command runs
+            ring(ui, p, res.response.rect, 12.0, 0.7 * flow(ui, egui::Id::unique("run-busy"), busy, 0.5));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 let live = self.live();
@@ -82,11 +86,11 @@ impl App {
                     self.core.act(if mine { Do::Tell(t) } else { Do::Chat(t) });
                     self.tell("Sent", now);
                 }
-                match over {
+                swap(ui, egui::Id::unique("run-word"), over, 6.0, p.still, |ui| match over {
                     Some(None) => {
                         let (r, _) = ui.allocate_exact_size(egui::vec2(20.0, 38.0), egui::Sense::hover());
                         spinner(ui, r.center(), 7.0, p.you, self.cfg.still);
-                        say(ui, "Running", reg(13.0), p.muted);
+                        shimmer(ui, p, "Running", reg(13.0), 200.0);
                     }
                     Some(Some(0)) => {
                         say(ui, "Finished", reg(13.0), p.ok);
@@ -98,7 +102,7 @@ impl App {
                         say(ui, "Sending needs a running session", reg(13.0), p.faint);
                     }
                     None => {}
-                }
+                });
             });
         });
     }

@@ -80,6 +80,41 @@ pub const day: Pal = Pal {
     bad_dim: hex(0xfce8e6),
 };
 
+impl Pal {
+    /// Between the two themes, `t` is 1 for the light one.
+    pub fn between(t: f32, still: bool) -> Self {
+        let f = |a: Color32, b: Color32| a.lerp_to_gamma(b, t);
+        let (a, b) = (night, day);
+        Self {
+            dark: t < 0.5,
+            still,
+            shell: f(a.shell, b.shell),
+            bg: f(a.bg, b.bg),
+            panel: f(a.panel, b.panel),
+            raised: f(a.raised, b.raised),
+            line: f(a.line, b.line),
+            text: f(a.text, b.text),
+            muted: f(a.muted, b.muted),
+            faint: f(a.faint, b.faint),
+            main: f(a.main, b.main),
+            ink: f(a.ink, b.ink),
+            you: f(a.you, b.you),
+            you_dim: f(a.you_dim, b.you_dim),
+            friend: f(a.friend, b.friend),
+            friend_dim: f(a.friend_dim, b.friend_dim),
+            ok: f(a.ok, b.ok),
+            ok_dim: f(a.ok_dim, b.ok_dim),
+            bad: f(a.bad, b.bad),
+            bad_dim: f(a.bad_dim, b.bad_dim),
+        }
+    }
+
+    /// One of the two themes itself, for what is kept for longer than a frame.
+    pub fn pure(&self) -> Self {
+        if self.dark { night } else { day }
+    }
+}
+
 pub fn reg(s: f32) -> FontId {
     FontId::proportional(s)
 }

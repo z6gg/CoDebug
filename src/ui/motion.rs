@@ -1,9 +1,16 @@
 //! How things move. Whatever follows the user is a spring: it keeps its speed when it is sent
 //! somewhere else halfway, and comes to rest with a small give instead of a hard stop.
 
-use eframe::egui::{Context, Id, Ui};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Arc, Mutex};
 
-use super::intro::span;
+use eframe::egui::emath::TSTransform;
+use eframe::egui::epaint::ClippedShape;
+use eframe::egui::layers::ShapeIdx;
+use eframe::egui::{Color32, Context, Frame, Id, LayerId, Modal, ModalResponse, Order, Painter, Rect, Ui, UiBuilder, pos2, vec2};
+
+use super::intro::{soft, span};
+use super::parts::mix;
 
 #[derive(Clone, Copy)]
 struct Spot {
@@ -13,7 +20,7 @@ struct Spot {
 }
 
 /// One spring for `dt` seconds. `hold` is 1 for no bounce at all, less lets it swing past a little.
-fn pull(at: &mut f32, speed: &mut f32, to: f32, dt: f32, stiff: f32, hold: f32) {
+pub fn pull(at: &mut f32, speed: &mut f32, to: f32, dt: f32, stiff: f32, hold: f32) {
     // small steps, so it looks the same at any frame rate
     let n = (dt / 0.004).ceil().max(1.0);
     let h = dt / n;
@@ -25,10 +32,16 @@ fn pull(at: &mut f32, speed: &mut f32, to: f32, dt: f32, stiff: f32, hold: f32) 
 
 /// A value on its way to `to`, about `secs` long.
 pub fn hop(ctx: &Context, id: Id, to: f32, secs: f32, hold: f32, still: bool) -> f32 {
+    hop_from(ctx, id, to, to, secs, hold, still)
+}
+
+/// The same for what comes in: it starts at `from` when it was not there before.
+pub fn hop_from(ctx: &Context, id: Id, from: f32, to: f32, secs: f32, hold: f32, still: bool) -> f32 {
     let pass = ctx.cumulative_pass_nr();
     let was = ctx.data(|d| d.get_temp::<Spot>(id));
     // what was off the screen for a while starts at its place
-    let mut s = was.filter(|s| !still && pass - s.pass < 3).unwrap_or(Spot { at: to, speed: 0.0, pass });
+    let mut s =
+        was.filter(|s| !still && pass - s.pass < 3).unwrap_or(Spot { at: if still { to } else { from }, speed: 0.0, pass });
     if s.pass != pass {
         let stiff = 5.0 / secs;
         // the frame before a start can be long ago
@@ -76,6 +89,214 @@ pub fn bump(t: f32) -> f32 {
 pub fn leap(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t.powi(3) * (10.0 - 15.0 * t + 6.0 * t * t) - 0.025 * bump(span(t, 0.0, 0.3)) + 0.015 * bump(span(t, 0.7, 1.0))
+}
+
+/// A colour that fades over when it changes.
+pub fn tone(ctx: &Context, id: Id, to: Color32) -> Color32 {
+    let now = ctx.input(|i| i.time);
+    let (mut a, mut b, mut at) = ctx.data(|d| d.get_temp(id)).unwrap_or((to, to, now - 9.0));
+    let c = mix(a, b, soft((now - at) as f32 / 0.3));
+    if b != to {
+        (a, b, at) = (c, to, now);
+    }
+    if now - at < 0.3 {
+        ctx.request_repaint();
+    }
+    ctx.data_mut(|d| d.insert_temp(id, (a, b, at)));
+    c
+}
+
+fn next(ctx: &Context, layer: LayerId) -> ShapeIdx {
+    ctx.graphics(|g| g.get(layer).map_or(ShapeIdx(0), |l| l.next_idx()))
+}
+
+fn copy(ctx: &Context, layer: LayerId, from: ShapeIdx) -> Vec<ClippedShape> {
+    ctx.graphics(|g| g.get(layer).map_or(vec![], |l| l.all_entries().skip(from.0).cloned().collect()))
+}
+
+/// Paints shapes of an earlier frame again, moved and faded.
+fn ghost(paint: &Painter, shapes: &[ClippedShape], k: f32, by: TSTransform) {
+    let mut paint = paint.clone();
+    paint.multiply_opacity(k);
+    for s in shapes {
+        let i = paint.add(s.shape.clone());
+        paint.ctx().graphics_mut(|g| {
+            g.entry(paint.layer_id()).mutate_shape(i, |n| {
+                n.clip_rect = by.mul_rect(s.clip_rect);
+                n.transform_after_tessellation = by * s.transform_after_tessellation;
+            });
+        });
+    }
+}
+
+/// Draws `add` somewhere else than where it is laid out.
+pub fn moved<R>(ui: &mut Ui, by: TSTransform, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let (ctx, layer) = (ui.ctx().clone(), ui.layer_id());
+    let from = next(&ctx, layer);
+    let out = ui.scope(add).inner;
+    if by != TSTransform::IDENTITY {
+        let to = next(&ctx, layer);
+        // after the text was put on whole pixels, or it would shake on the way
+        ctx.graphics_mut(|g| g.entry(layer).transform_after_rounding_range(from, to, by));
+    }
+    out
+}
+
+pub fn down(y: f32) -> TSTransform {
+    TSTransform::from_translation(vec2(0.0, y))
+}
+
+#[derive(Default)]
+struct Swap {
+    key: u64,
+    pass: u64,
+    at: f64,
+    now: Vec<ClippedShape>,
+    old: Vec<ClippedShape>,
+}
+
+/// When `key` changes, the old picture floats off while the new one comes up from `rise` below.
+pub fn swap<R>(ui: &mut Ui, id: Id, key: impl Hash, rise: f32, still: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let ctx = ui.ctx().clone();
+    let cell: Arc<Mutex<Swap>> = ctx.data_mut(|d| d.get_temp_mut_or_default::<Arc<Mutex<Swap>>>(id).clone());
+    let mut h = DefaultHasher::new();
+    key.hash(&mut h);
+    let (key, now, pass) = (h.finish(), ctx.input(|i| i.time), ctx.cumulative_pass_nr());
+    let t = {
+        let mut s = cell.lock().unwrap();
+        if s.key != key {
+            let seen = pass - s.pass < 3;
+            s.old = if seen { std::mem::take(&mut s.now) } else { vec![] };
+            (s.key, s.at) = (key, if seen { now } else { now - 9.0 });
+        }
+        s.pass = pass;
+        let t = if still { 9.0 } else { (now - s.at) as f32 };
+        if t < 0.2 {
+            let k = soft(t / 0.2);
+            ghost(ui.painter(), &s.old, 1.0 - k, down(-0.6 * rise * k));
+        } else {
+            s.old.clear();
+        }
+        t
+    };
+    let from = next(&ctx, ui.layer_id());
+    let out = if t < 0.5 {
+        ctx.request_repaint();
+        moved(ui, down(rise * (1.0 - land(t / 0.5))), |ui| {
+            ui.multiply_opacity(soft((t - 0.06) / 0.3));
+            add(ui)
+        })
+    } else {
+        ui.scope(add).inner
+    };
+    cell.lock().unwrap().now = copy(&ctx, ui.layer_id(), from);
+    out
+}
+
+/// When the page came up, for `arrive`.
+pub fn opened(ctx: &Context, at: f64, still: bool) {
+    ctx.data_mut(|d| d.insert_temp(Id::unique("opened"), (at, still)));
+}
+
+/// A part of a page. The lower it sits, the later it comes in.
+pub fn arrive<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let (at, still): (f64, bool) = ui.data(|d| d.get_temp(Id::unique("opened"))).unwrap_or((0.0, true));
+    let clip = ui.clip_rect();
+    let late = ((ui.cursor().top() - clip.top()) / clip.height().max(1.0)).clamp(0.0, 1.0) * 0.4;
+    let t = (ui.input(|i| i.time) - at) as f32 - late;
+    if still || t > 0.5 {
+        return ui.scope(add).inner;
+    }
+    ui.ctx().request_repaint();
+    moved(ui, down(18.0 * (1.0 - land(t / 0.5))), |ui| {
+        ui.multiply_opacity(soft(t / 0.35));
+        add(ui)
+    })
+}
+
+/// Makes room for `add` bit by bit, and closes the gap the same way when it is empty again.
+pub fn grow<R>(ui: &mut Ui, id: Id, still: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let ctx = ui.ctx().clone();
+    let pass = ctx.cumulative_pass_nr();
+    let was: Option<(f32, u64)> = ctx.data(|d| d.get_temp(id));
+    let have = was.filter(|w| pass - w.1 < 3).map_or(0.0, |w| w.0);
+    let tall = hop_from(&ctx, id.with("tall"), 0.0, have, 0.28, 1.0, still).max(0.0);
+    let (at, wide) = (ui.cursor().min, ui.available_width());
+    let mut c = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(at, vec2(wide, 4000.0))));
+    if (tall - have).abs() > 0.5 {
+        let part = Rect::from_min_max(pos2(at.x - 40.0, at.y - 2.0), pos2(at.x + wide + 40.0, at.y + tall));
+        c.set_clip_rect(part.intersect(ui.clip_rect()));
+    }
+    c.multiply_opacity(if tall <= 0.0 { 0.0 } else { (tall / have.max(1.0)).min(1.0) });
+    let out = add(&mut c);
+    let real = c.min_rect().height();
+    if (real - have).abs() > 0.1 {
+        ctx.request_repaint();
+    }
+    ctx.data_mut(|d| d.insert_temp(id, (real, pass)));
+    if tall > 0.5 {
+        let gap = ui.spacing().item_spacing.y;
+        ui.allocate_space(vec2(wide, tall));
+        // the space after it comes in with it
+        ui.add_space(-gap * (1.0 - (tall / 40.0).min(1.0)));
+    }
+    out
+}
+
+struct Trace {
+    id: Id,
+    pass: u64,
+    gone: Option<f64>,
+    shapes: Vec<ClippedShape>,
+}
+
+type Traces = Arc<Mutex<Vec<Trace>>>;
+
+fn traces(ctx: &Context) -> Traces {
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<Traces>(Id::unique("traces")).clone())
+}
+
+/// Keeps the picture of a menu or dialog, so `leftovers` can fade it out once it is closed.
+pub fn remember(ctx: &Context, id: Id, layer: LayerId) {
+    let t = Trace { id, pass: ctx.cumulative_pass_nr(), gone: None, shapes: copy(ctx, layer, ShapeIdx(0)) };
+    let all = traces(ctx);
+    let mut all = all.lock().unwrap();
+    all.retain(|o| o.id != id);
+    all.push(t);
+}
+
+/// What was closed since the last frame fades out. Comes after everything that can be closed.
+pub fn leftovers(ctx: &Context, still: bool) {
+    let (now, pass) = (ctx.input(|i| i.time), ctx.cumulative_pass_nr());
+    let paint = ctx.layer_painter(LayerId::new(Order::Foreground, Id::unique("leftovers")));
+    traces(ctx).lock().unwrap().retain_mut(|s| {
+        if s.pass == pass {
+            return true;
+        }
+        let t = (now - *s.gone.get_or_insert(now)) as f32 / 0.16;
+        if t < 1.0 && !still {
+            ghost(&paint, &s.shapes, 1.0 - soft(t), down(-5.0 * soft(t)));
+            ctx.request_repaint();
+        }
+        t < 1.0 && !still
+    });
+}
+
+/// A box over the app that comes forward out of the page.
+pub fn dialog<R>(ctx: &Context, name: &str, frame: Frame, still: bool, add: impl FnOnce(&mut Ui) -> R) -> ModalResponse<R> {
+    let id = Id::unique(name);
+    let t = hop_from(ctx, id.with("come"), 0.0, 1.0, 0.34, 0.72, still);
+    let dim = Color32::from_black_alpha((120.0 * t.clamp(0.0, 1.0)) as u8);
+    let res = Modal::new(id).backdrop_color(dim).frame(Frame::NONE).show(ctx, |ui| {
+        let (mid, k) = (ui.ctx().content_rect().center(), 0.94 + 0.06 * t);
+        let by = if t == 1.0 { TSTransform::IDENTITY } else { TSTransform::new(mid.to_vec2() * (1.0 - k), k) };
+        moved(ui, by, |ui| {
+            ui.multiply_opacity(t.clamp(0.0, 1.0));
+            frame.show(ui, add).inner
+        })
+    });
+    remember(ctx, id, res.response.layer_id);
+    res
 }
 
 /// The place of the logo, which rests and then goes on. It leans back before it leaves.

@@ -12,7 +12,8 @@ use eframe::egui::{
 };
 use egui_phosphor::regular as ic;
 
-use super::parts::{Look, btn_on, say};
+use super::motion::{arrive, flow, swap};
+use super::parts::{Look, btn_on, mix, say};
 use super::theme::{Pal, bold, mono, reg};
 use super::{App, code};
 
@@ -131,38 +132,46 @@ impl Files {
         }
     }
 
-    fn tree(&mut self, ui: &mut Ui, p: &Pal, d: &Path, deep: usize) {
+    fn tree(&mut self, ui: &mut Ui, p: &Pal, d: &Path, deep: usize, seen: f32) {
         for (dir, path, name) in self.list(d) {
-            let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
-            let on = self.cur.as_ref() == Some(&path);
-            let hot = ui.ctx().animate_bool_with_time(res.id, res.hovered(), 0.1);
-            if on || hot > 0.0 {
-                ui.painter().rect_filled(r, 6, if on { p.raised } else { p.raised.gamma_multiply(hot * 0.6) });
-            }
-            let open = self.open.contains(&path);
-            let icon = match (dir, open) {
-                (true, true) => ic::FOLDER_OPEN,
-                (true, false) => ic::FOLDER,
-                _ => ic::FILE_CODE,
-            };
-            let x = r.left() + 8.0 + deep as f32 * 14.0;
-            let paint = ui.painter_at(r);
-            paint.text(pos2(x, r.center().y), Align2::LEFT_CENTER, icon, reg(16.0), if dir { p.you } else { p.muted });
-            let ink = if on { p.text } else { p.muted };
-            paint.text(pos2(x + 23.0, r.center().y), Align2::LEFT_CENTER, &name, reg(13.5), ink);
-            if self.bufs.get(&path).is_some_and(|b| b.dirty) {
-                paint.circle_filled(pos2(r.right() - 10.0, r.center().y), 3.5, p.you);
-            }
-            res.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::TreeItem, true, on, &name));
-            if res.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                if !dir {
-                    self.show_file(path.clone());
-                } else if !self.open.remove(&path) {
-                    self.open.insert(path.clone());
+            arrive(ui, |ui| self.row(ui, p, (dir, &path, &name), deep, seen));
+            // an open folder unfolds, a closed one stays until it is folded away
+            if dir {
+                let k = seen * flow(ui, egui::Id::unique(("fold", &path)), self.open.contains(&path), 0.24);
+                if k > 0.01 {
+                    self.tree(ui, p, &path, deep + 1, k);
                 }
             }
-            if dir && self.open.contains(&path) {
-                self.tree(ui, p, &path, deep + 1);
+        }
+    }
+
+    fn row(&mut self, ui: &mut Ui, p: &Pal, (dir, path, name): (bool, &PathBuf, &str), deep: usize, seen: f32) {
+        ui.multiply_opacity(seen * seen);
+        let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0 * seen), Sense::click());
+        let on = self.cur.as_ref() == Some(path);
+        let hot = flow(ui, res.id, res.hovered(), 0.16);
+        let sel = flow(ui, res.id.with("on"), on, 0.2);
+        ui.painter().rect_filled(r, 6, p.raised.gamma_multiply(sel.max(hot * 0.6)));
+        let open = self.open.contains(path);
+        let icon = match (dir, open) {
+            (true, true) => ic::FOLDER_OPEN,
+            (true, false) => ic::FOLDER,
+            _ => ic::FILE_CODE,
+        };
+        let x = r.left() + 8.0 + deep as f32 * 14.0;
+        let paint = ui.painter_at(r);
+        paint.text(pos2(x, r.center().y), Align2::LEFT_CENTER, icon, reg(16.0), if dir { p.you } else { p.muted });
+        let ink = mix(p.muted, p.text, sel);
+        paint.text(pos2(x + 23.0, r.center().y), Align2::LEFT_CENTER, name, reg(13.5), ink);
+        if self.bufs.get(path).is_some_and(|b| b.dirty) {
+            paint.circle_filled(pos2(r.right() - 10.0, r.center().y), 3.5, p.you);
+        }
+        res.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::TreeItem, true, on, name));
+        if res.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            if !dir {
+                self.show_file(path.clone());
+            } else if !self.open.remove(path) {
+                self.open.insert(path.clone());
             }
         }
     }
@@ -212,7 +221,7 @@ impl Files {
                         match &*memo {
                             Some((n, g)) if *n == h => g.clone(),
                             _ => {
-                                let g = ui.painter().layout_job(code::paint(p, &ext, t.as_str(), mono(13.0)));
+                                let g = ui.painter().layout_job(code::paint(&p.pure(), &ext, t.as_str(), mono(13.0)));
                                 *memo = Some((h, g.clone()));
                                 g
                             }
@@ -257,9 +266,12 @@ impl App {
                 say(ui, &root.file_name().unwrap_or_default().to_string_lossy(), bold(15.0), p.text);
                 ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    self.files.tree(ui, p, &root, 0);
+                    self.files.tree(ui, p, &root, 0, 1.0);
                 });
             });
-        egui::CentralPanel::no_frame().frame(Frame::new().inner_margin(16)).show(ui, |ui| self.files.editor(ui, p));
+        egui::CentralPanel::no_frame().frame(Frame::new().inner_margin(16)).show(ui, |ui| {
+            let cur = self.files.cur.clone();
+            swap(ui, egui::Id::unique("editor"), cur, 12.0, p.still, |ui| self.files.editor(ui, p));
+        });
     }
 }

@@ -1,9 +1,9 @@
 //! The strip on top: both PCs and the live line between them.
 
-use eframe::egui::{Align2, Color32, Rect, Sense, Stroke, Ui, pos2, vec2};
+use eframe::egui::{Align2, Color32, Id, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use egui_phosphor::regular as ic;
 
-use super::motion::leap;
+use super::motion::{leap, swap};
 use super::parts::{cut, mix, spinner};
 use super::theme::{Pal, bold, med, reg};
 use crate::core::{Mood, Phase, State};
@@ -144,7 +144,10 @@ pub fn card(ui: &mut Ui, p: &Pal, st: &State, pulses: &[(f64, bool)], still: boo
         }
         let wide = r.right() - t.right() - 12.0;
         cut(&paint, pos2(t.right() + 12.0, y - 8.0), wide, &name, med(13.5), p.text);
-        cut(&paint, pos2(t.right() + 12.0, y + 9.0), wide, &sub, reg(12.5), p.muted);
+        let mut c = ui.new_child(UiBuilder::new().max_rect(r));
+        swap(&mut c, Id::unique(("wire", y == y1)), &sub, 5.0, still, |ui| {
+            cut(ui.painter(), pos2(t.right() + 12.0, y + 9.0), wide, &sub, reg(12.5), p.muted);
+        });
     }
     let (a, b) = (y1 + 22.0, y2 - 22.0);
     let on = live && st.up;

@@ -250,3 +250,64 @@ fn light() {
         snap(&mut h, 8);
     }
 }
+
+/// From the start button into a session, frame by frame: one step is 0.05 s.
+#[test]
+fn travel() {
+    for (name, light) in [("10-dark", false), ("10-light", true)] {
+        let cfg = Cfg {
+            light,
+            dir: std::env::temp_dir().to_string_lossy().into_owned(),
+            task: "Connect my website to your server".into(),
+            ready: true,
+            ..Default::default()
+        };
+        let mut h = Harness::builder()
+            .with_size([1220.0, 800.0])
+            .with_step_dt(0.05)
+            .allow_missing_glyphs()
+            .wgpu()
+            .build_eframe(|cc| App::new(&cc.egui_ctx, cfg, false));
+        *h.state_mut().status.lock().unwrap() = [Status::Ready, Status::SignIn, Status::Missing];
+        *h.state_mut().relay.lock().unwrap() = Relay::Ok(590);
+        let mut n = 0;
+        let mut snap = |h: &mut Harness<App>, steps: usize| {
+            h.run_steps(steps);
+            n += 1;
+            std::fs::create_dir_all("shots").unwrap();
+            h.render().expect("render").save(format!("shots/{name}-{n:02}.png")).unwrap();
+        };
+        h.run_steps(20);
+        state(h.state(), |s| s.phase = Phase::Opening);
+        for steps in [3, 3, 6, 16, 30] {
+            snap(&mut h, steps);
+        }
+        state(h.state(), |s| {
+            s.phase = Phase::Inviting { code: "cd1-".to_owned() + &"IL5k9QzXw7Rr2TnVb8Yp".repeat(9), relay: true }
+        });
+        for steps in [4, 10, 40] {
+            snap(&mut h, steps);
+        }
+        state(h.state(), live);
+        for steps in [4, 12, 60] {
+            snap(&mut h, steps);
+        }
+        state(h.state(), |s| {
+            s.asks.clear();
+            s.mood = Mood::Working;
+        });
+        for steps in [4, 30] {
+            snap(&mut h, steps);
+        }
+        h.get_by_label("Settings").click();
+        for steps in [4, 5, 20] {
+            snap(&mut h, steps);
+        }
+        h.get_by_label("Install").click();
+        for steps in [3, 12] {
+            snap(&mut h, steps);
+        }
+        h.get_by_label("Not now").click();
+        snap(&mut h, 3);
+    }
+}

@@ -3,7 +3,9 @@ use eframe::egui::{
 };
 use egui_phosphor::regular as ic;
 
-use super::parts::{self, Look, btn, column, composer, ease, icon_btn, nav, round, say, seg};
+use super::glow::ring;
+use super::motion::{grow, land, swap};
+use super::parts::{self, Look, btn, column, composer, icon_btn, nav, round, say, seg, shimmer};
 use super::theme::{Pal, bold, med, mono, reg};
 use super::{App, Tab, text, wire};
 use crate::agent::{Ask, Reply};
@@ -56,10 +58,15 @@ impl App {
                 column(ui, wide, |ui| {
                     ui.spacing_mut().item_spacing.y = 10.0;
                     if live {
-                        for a in asks.iter().take(2) {
-                            self.approval(ui, p, a, &agent);
-                        }
-                        self.banner(ui, p, mood, &agent);
+                        let part = (asks.iter().take(2).map(|a| a.id.clone()).collect::<Vec<_>>(), mood as u8);
+                        grow(ui, egui::Id::unique("asks"), p.still, |ui| {
+                            swap(ui, egui::Id::unique("asks-part"), part, 12.0, p.still, |ui| {
+                                for a in asks.iter().take(2) {
+                                    self.approval(ui, p, a, &agent);
+                                }
+                                self.banner(ui, p, mood, &agent);
+                            });
+                        });
                         self.write_box(ui, p, mood, &agent);
                     } else {
                         ui.horizontal(|ui| {
@@ -85,9 +92,13 @@ impl App {
                         let mut moving = false;
                         for (n, i) in st.items.iter().enumerate() {
                             let age = (now - self.born.get(n).copied().unwrap_or(0.0)) as f32;
-                            let t = if self.cfg.still { 1.0 } else { ease(age / 0.32) };
-                            moving |= t < 1.0;
-                            parts::item(ui, p, n, i, t, self.cfg.still);
+                            if self.cfg.still || age > 0.7 {
+                                parts::item(ui, p, n, i, 1.0, self.cfg.still);
+                            } else {
+                                moving = true;
+                                let id = egui::Id::unique(("item", n));
+                                grow(ui, id, false, |ui| parts::item(ui, p, n, i, land(age / 0.45).min(1.0), false));
+                            }
                         }
                         if !st.draft.trim().is_empty() {
                             let name = format!("{agent} is writing");
@@ -95,6 +106,12 @@ impl App {
                                 Item { mine: true, sort: Sort::Agent, name, text: st.draft.clone(), id: String::new(), ok: None };
                             parts::item(ui, p, usize::MAX, &i, 0.75, self.cfg.still);
                         }
+                        let busy = live && mood == Mood::Working && st.draft.trim().is_empty();
+                        grow(ui, egui::Id::unique("busy"), p.still, |ui| {
+                            if busy {
+                                shimmer(ui, p, &format!("{agent} is working"), med(13.5), wide);
+                            }
+                        });
                         if moving {
                             ui.ctx().request_repaint();
                         }
@@ -105,10 +122,8 @@ impl App {
     }
 
     fn approval(&mut self, ui: &mut Ui, p: &Pal, a: &Ask, agent: &str) {
-        let t = if self.cfg.still { 1.0 } else { ui.ctx().animate_bool_with_time(egui::Id::unique(("ask", &a.id)), true, 0.25) };
         ui.scope(|ui| {
-            ui.set_opacity(t.max(0.05));
-            Frame::new()
+            let res = Frame::new()
                 .fill(p.panel)
                 .stroke(Stroke::new(1.0, p.you.gamma_multiply(0.7)))
                 .corner_radius(16)
@@ -151,6 +166,7 @@ impl App {
                         }
                     });
                 });
+            ring(ui, p, res.response.rect, 16.0, 0.75);
         });
     }
 

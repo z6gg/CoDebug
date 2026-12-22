@@ -75,6 +75,32 @@ fn band(line: &[(Pos2, Vec2)], rows: &[f32], c: impl Fn(usize, f32) -> Color32) 
     Shape::mesh(m)
 }
 
+/// The same light around something that is busy or waits for you, flowing by itself.
+pub fn ring(ui: &Ui, p: &Pal, r: Rect, bend: f32, k: f32) {
+    if k < 0.01 {
+        return;
+    }
+    let t = if p.still { 0.0 } else { ui.input(|i| i.time) as f32 % 1000.0 };
+    if !p.still {
+        ui.ctx().request_repaint_after_secs(1.0 / 30.0);
+    }
+    let line = outline(r, bend);
+    let seen: Vec<(Color32, f32)> = line
+        .iter()
+        .map(|(at, _)| {
+            let to = *at - r.center();
+            let turn = (to.y / r.height()).atan2(to.x / r.width()) / TAU;
+            (wheel(turn + t * 0.05), k * (0.62 + 0.38 * (turn * TAU * 2.0 - t * 1.3).sin()))
+        })
+        .collect();
+    let far = 32.0;
+    let rows = [0.0, 0.1, 0.22, 0.38, 0.6, 0.8, 1.0].map(|d| d * far);
+    ui.painter().add(band(&line, &rows, |i, d| tint(seen[i].0, seen[i].1 * 0.42 * (1.0 - d / far).powf(2.6), p)));
+    ui.painter().add(band(&line, &[-1.8, -1.1, -0.3, 0.4], |i, d| {
+        if d < -1.5 || d > 0.0 { Color32::TRANSPARENT } else { seen[i].0.gamma_multiply((seen[i].1 * 0.95).min(1.0)) }
+    }));
+}
+
 impl Glow {
     /// Puts the light around what `add` draws. `id` is the text field inside, `add` returns its box.
     pub fn show<R>(self, ui: &mut Ui, p: &Pal, id: Id, add: impl FnOnce(&mut Ui) -> (R, Rect)) -> R {

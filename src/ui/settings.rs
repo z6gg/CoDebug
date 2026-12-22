@@ -2,6 +2,7 @@ use eframe::egui::{self, Align, Frame, Layout, ScrollArea, Ui};
 use egui_phosphor::regular as ic;
 
 use super::App;
+use super::motion::arrive;
 use super::parts::{Look, btn, column, field, say, seg, switch, title};
 use super::theme::{Pal, med, reg};
 use crate::agent::{Access, Status, kinds};
@@ -9,19 +10,21 @@ use crate::core::Do;
 use crate::proc;
 
 fn row(ui: &mut Ui, p: &Pal, name: &str, hint: &str, add: impl FnOnce(&mut Ui)) {
-    ui.horizontal(|ui| {
-        ui.set_min_height(50.0);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            add(ui);
-            ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                ui.add_space(if hint.is_empty() { 14.0 } else { 5.0 });
-                say(ui, name, med(14.0), p.text);
-                if !hint.is_empty() {
-                    say(ui, hint, reg(13.0), p.muted);
-                }
+    arrive(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.set_min_height(50.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                add(ui);
+                ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.add_space(if hint.is_empty() { 14.0 } else { 5.0 });
+                    say(ui, name, med(14.0), p.text);
+                    if !hint.is_empty() {
+                        say(ui, hint, reg(13.0), p.muted);
+                    }
+                });
             });
-        });
+        })
     });
 }
 
@@ -34,7 +37,7 @@ impl App {
                 column(ui, 680.0, |ui| {
                     self.prefs(ui, p);
                     ui.add_space(16.0);
-                    self.ways_card(ui, p, "Connection");
+                    arrive(ui, |ui| self.ways_card(ui, p, "Connection"));
                     ui.horizontal_wrapped(|ui| {
                         if btn(ui, p, Look::Plain, ic::ARROW_CLOCKWISE, "Check again").clicked() {
                             self.check_net();

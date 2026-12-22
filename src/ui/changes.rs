@@ -2,6 +2,7 @@ use eframe::egui::{self, Align, Align2, CursorIcon, Frame, Layout, Panel, RichTe
 use egui_phosphor::regular as ic;
 
 use super::App;
+use super::motion::{arrive, flow, stretch, swap};
 use super::parts::{Look, btn, say};
 use super::theme::{Pal, bold, mono, reg};
 use crate::core::Do;
@@ -19,7 +20,7 @@ impl App {
         if all.is_empty() {
             ui.add_space(ui.available_height() * 0.36);
             ui.vertical_centered(|ui| {
-                say(ui, "Nothing has changed", bold(20.0), p.text);
+                arrive(ui, |ui| say(ui, "Nothing has changed", bold(20.0), p.text));
                 say(ui, "Files your agent edits during a session show up here, and you can undo each one.", reg(14.0), p.muted);
             });
             return;
@@ -34,23 +35,30 @@ impl App {
                 say(ui, "Changed this session", bold(15.0), p.text);
                 ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
+                    let (under, top) = (ui.painter().add(egui::Shape::Noop), ui.min_rect().top());
                     for (n, c) in all.iter().enumerate() {
-                        self.change_row(ui, p, n, c);
+                        let r = arrive(ui, |ui| self.change_row(ui, p, n, c));
+                        if n == self.pick {
+                            let (a, b) =
+                                stretch(ui.ctx(), egui::Id::unique("change-mark"), r.top() - top, r.bottom() - top, p.still);
+                            let mark = egui::Rect::from_x_y_ranges(r.x_range(), top + a..=top + b);
+                            ui.painter().set(under, egui::epaint::RectShape::filled(mark, 8, p.raised));
+                        }
                     }
                 });
             });
         egui::CentralPanel::no_frame().frame(Frame::new().inner_margin(16)).show(ui, |ui| {
             let c = &all[self.pick];
-            self.change_view(ui, p, c, now);
+            swap(ui, egui::Id::unique("diff"), &c.path, 12.0, p.still, |ui| self.change_view(ui, p, c, now));
         });
     }
 
-    fn change_row(&mut self, ui: &mut Ui, p: &Pal, n: usize, c: &Change) {
+    fn change_row(&mut self, ui: &mut Ui, p: &Pal, n: usize, c: &Change) -> egui::Rect {
         let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
         let on = self.pick == n;
         res.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::ListItem, true, on, &c.path));
-        let hot = ui.ctx().animate_bool_with_time(res.id, on || res.hovered(), 0.1);
-        ui.painter().rect_filled(r, 8, p.raised.gamma_multiply(if on { 1.0 } else { hot * 0.6 }));
+        let hot = flow(ui, res.id, !on && res.hovered(), 0.16);
+        ui.painter().rect_filled(r, 8, p.raised.gamma_multiply(hot * 0.6));
         let y = r.center().y;
         let del = ui.painter().text(pos2(r.right() - 10.0, y), Align2::RIGHT_CENTER, format!("-{}", c.del), mono(12.0), p.bad);
         let add = ui.painter().text(pos2(del.left() - 8.0, y), Align2::RIGHT_CENTER, format!("+{}", c.add), mono(12.0), p.ok);
@@ -67,6 +75,7 @@ impl App {
         if res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(&c.path).clicked() {
             self.pick = n;
         }
+        r
     }
 
     fn change_view(&mut self, ui: &mut Ui, p: &Pal, c: &Change, now: f64) {

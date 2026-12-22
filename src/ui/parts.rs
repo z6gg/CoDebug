@@ -8,7 +8,7 @@ use eframe::egui::{
 use egui_phosphor::regular as ic;
 
 use super::glow::Glow;
-use super::motion::{flow, hop, stretch};
+use super::motion::{down as below, flow, hop, moved, remember, stretch};
 use super::text;
 use super::theme::{Pal, bold, med, mono, reg};
 use crate::core::{Item, Sort};
@@ -29,7 +29,9 @@ pub fn dropped(ui: &Ui, button: &Response) -> f32 {
 /// A menu that slides out from under its button.
 pub fn menu(ui: &Ui, button: &Response, add: impl FnOnce(&mut Ui)) {
     let t = dropped(ui, button);
-    Popup::menu(button).gap(8.0 * t - 2.0).show(add);
+    if let Some(r) = Popup::menu(button).gap(8.0 * t - 2.0).show(add) {
+        remember(ui.ctx(), button.id.with("menu"), r.response.layer_id);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -199,6 +201,23 @@ pub fn spinner(ui: &Ui, at: Pos2, r: f32, color: Color32, still: bool) {
     }
 }
 
+/// Words with a light that wanders over them, for what is going on right now.
+pub fn shimmer(ui: &mut Ui, p: &Pal, s: &str, font: FontId, wide: f32) -> Response {
+    let t = ui.input(|i| i.time) as f32 % 1000.0;
+    let n = s.chars().count() as f32;
+    let at = (t * 0.55).fract() * (n + 24.0) - 12.0;
+    let mut job = LayoutJob::default();
+    for (i, c) in s.chars().enumerate() {
+        let k = if p.still { 0.5 } else { (-((i as f32 - at) / 4.5).powi(2)).exp() };
+        job.append(c.encode_utf8(&mut [0; 4]), 0.0, egui::TextFormat::simple(font.clone(), mix(p.faint, p.text, k)));
+    }
+    job.wrap = TextWrapping::truncate_at_width(wide);
+    if !p.still {
+        ui.ctx().request_repaint_after_secs(1.0 / 30.0);
+    }
+    ui.add(Label::new(job))
+}
+
 /// Text on one line, cut with dots where it runs out of room.
 pub fn cut(paint: &Painter, at: Pos2, wide: f32, s: &str, font: FontId, color: Color32) -> Rect {
     let mut job = LayoutJob::simple_singleline(text::one(s), font, color);
@@ -353,31 +372,35 @@ pub fn composer<R>(ui: &mut Ui, p: &Pal, id: egui::Id, rest: f32, add: impl FnOn
 /// One thing in the timeline. `t` runs from 0 to 1 while it rises into place.
 pub fn item(ui: &mut Ui, p: &Pal, n: usize, i: &Item, t: f32, still: bool) {
     ui.push_id(n, |ui| {
-        ui.set_opacity(t);
-        ui.add_space((1.0 - t) * 12.0);
-        match i.sort {
-            Sort::Note => {
-                ui.vertical_centered(|ui| say(ui, &i.text, reg(12.5), p.faint));
-            }
-            Sort::Step => {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 7.0;
-                    let (r, _) = ui.allocate_exact_size(vec2(22.0, 18.0), Sense::hover());
-                    match i.ok {
-                        None => spinner(ui, r.center(), 5.0, p.muted, still),
-                        Some(ok) => {
-                            let (pic, c) = if ok { (ic::CHECK, p.faint) } else { (ic::X, p.bad) };
-                            ui.painter().text(r.center(), Align2::CENTER_CENTER, pic, reg(13.0), c);
+        moved(ui, below(12.0 * (1.0 - t)), |ui| {
+            ui.multiply_opacity(t);
+            match i.sort {
+                Sort::Note => {
+                    ui.vertical_centered(|ui| say(ui, &i.text, reg(12.5), p.faint));
+                }
+                Sort::Step => {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 7.0;
+                        let (r, _) = ui.allocate_exact_size(vec2(22.0, 18.0), Sense::hover());
+                        // the mark pops up where the spinner was
+                        let k = hop(ui.ctx(), ui.scope_id().with("ok"), i.ok.is_some() as u8 as f32, 0.3, 0.55, still);
+                        match i.ok {
+                            None => spinner(ui, r.center(), 5.0, p.muted, still),
+                            Some(ok) => {
+                                let (pic, c) = if ok { (ic::CHECK, p.faint) } else { (ic::X, p.bad) };
+                                ui.painter().text(r.center(), Align2::CENTER_CENTER, pic, reg((13.0 * k).max(1.0)), c);
+                            }
                         }
-                    }
-                    ui.label(RichText::new(&i.name).font(reg(13.0)).color(p.muted));
-                    let detail = i.text.lines().next().unwrap_or_default();
-                    ui.add(Label::new(RichText::new(detail).font(mono(12.0)).color(p.faint)).truncate()).on_hover_text(&i.text);
-                });
+                        ui.label(RichText::new(&i.name).font(reg(13.0)).color(p.muted));
+                        let detail = i.text.lines().next().unwrap_or_default();
+                        ui.add(Label::new(RichText::new(detail).font(mono(12.0)).color(p.faint)).truncate())
+                            .on_hover_text(&i.text);
+                    });
+                }
+                Sort::Agent => agent(ui, p, i),
+                Sort::Human => human(ui, p, i),
             }
-            Sort::Agent => agent(ui, p, i),
-            Sort::Human => human(ui, p, i),
-        }
+        });
     });
 }
 

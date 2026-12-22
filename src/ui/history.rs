@@ -2,6 +2,7 @@ use eframe::egui::{self, Frame, ScrollArea, Ui};
 use egui_phosphor::regular as ic;
 
 use super::App;
+use super::motion::arrive;
 use super::parts::{self, Look, btn, say};
 use super::text;
 use super::theme::{Pal, bold, reg};
@@ -54,7 +55,7 @@ impl App {
                             if i.sort == Sort::Step {
                                 i.ok = i.ok.or(Some(false));
                             }
-                            parts::item(ui, p, n, &i, 1.0, true);
+                            arrive(ui, |ui| parts::item(ui, p, n, &i, 1.0, true));
                         }
                     });
                 });
