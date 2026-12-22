@@ -124,7 +124,7 @@ async fn bad_code_is_explained() {
     let c = Core::new(&tokio::runtime::Handle::current(), Arc::new(|| {}), local, false);
     c.act(Do::Join(go(Kind::Claude, Access::Ask, "Bob"), "nonsense".into()));
     let e = until(&c, "error", |s| s.err.clone()).await;
-    assert!(e.contains("cd1-"));
+    assert!(e.contains("cd2-"));
 }
 
 /// One agent, working on the PC of someone who has none.
@@ -272,10 +272,11 @@ async fn one_agent_helps_two() {
     let before = bob.state.lock().unwrap().items.iter().filter(|i| i.sort == Sort::Step).count();
 
     cat.act(Do::Guest(guest("Cat", &d2), code));
-    until(&cat, "cat done", solved).await;
-    assert!(d2.join("made.txt").exists());
+    // ann lets them in
     let on = |s: &State| s.items.iter().filter(|i| i.name.ends_with("on Cat's PC")).count();
-    assert_eq!(on(&ann.state.lock().unwrap()), 4);
+    let helped = |s: &State| (s.mood == Mood::Solved && on(s) == 4).then_some(());
+    tokio::join!(until(&ann, "both done", helped), until(&cat, "cat done", solved));
+    assert!(d2.join("made.txt").exists());
     let after = bob.state.lock().unwrap().items.iter().filter(|i| i.sort == Sort::Step).count();
     assert_eq!(before, after, "nothing of this happens on the other PC");
     ann.act(Do::End);

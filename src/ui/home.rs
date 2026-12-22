@@ -2,7 +2,6 @@ use eframe::egui::{self, Align, Frame, Key, Label, Layout, RichText, ScrollArea,
 use egui_phosphor::regular as ic;
 
 use super::glow::Glow;
-use super::glow::ring;
 use super::intro::soft;
 use super::motion::{arrive, grow, swap};
 use super::parts::{Look, btn, btn_on, card, chip, column, composer, edit, menu, pick, say, shimmer, title};

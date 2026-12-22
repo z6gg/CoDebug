@@ -76,7 +76,7 @@ fn pill(ui: &mut Ui, p: &Pal, f: &Friend, word: &str, on: bool, ink: Color32) ->
     let y = r.center().y;
     face(paint, egui::pos2(r.left() + 18.0, y), 11.0, &f.id, &f.name, 1.0);
     if f.on {
-        lamp(paint, egui::pos2(r.left() + 26.0, y + 8.0), p.panel, p.ok);
+        lamp(paint, egui::pos2(r.left() + 26.0, y + 8.0), p.panel, if f.busy { p.you } else { p.ok });
     }
     let x = r.left() + 36.0;
     let end = x + name.size().x + 8.0;
@@ -124,7 +124,8 @@ impl App {
             ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                ui.label(RichText::new("Invite").font(reg(13.0)).color(p.muted));
+                let (r, _) = ui.allocate_exact_size(vec2(38.0, 34.0), Sense::hover());
+                ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "Invite", reg(13.0), p.muted);
                 for f in &all {
                     let on = self.picks.contains(&f.id);
                     let word = if on { ic::CHECK } else { "" };
@@ -358,7 +359,8 @@ impl App {
                 .order(Order::Foreground)
                 .anchor(Align2::RIGHT_TOP, vec2(-22.0 + 60.0 * (1.0 - k), y))
                 .show(ctx, |ui| {
-                    ui.multiply_opacity(k);
+                    // solid early, so the page does not shine through
+                    ui.multiply_opacity((k * 1.8).min(1.0));
                     let r = Frame::new().fill(p.panel).corner_radius(18).inner_margin(18).show(ui, |ui| {
                         ui.set_width(340.0);
                         ui.spacing_mut().item_spacing.y = 8.0;

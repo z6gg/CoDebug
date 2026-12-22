@@ -200,3 +200,23 @@ fn the_setup_keeps_what_was_picked() {
     h.run_steps(2);
     assert_eq!(h.state().cfg.limit(), 75);
 }
+
+/// The card of a friend who calls is all it takes to join.
+#[test]
+fn a_friend_calls() {
+    let dir = agents();
+    let mut a = window(Kind::Claude, &dir, "the port is closed");
+    let mut b = window(Kind::Codex, &dir, "");
+    click(&mut a, "Start session");
+    until(&mut a, &mut b, "invite", |a, _| look(a, |s| matches!(s.phase, Phase::Inviting { .. })));
+    let code = look(&a, |s| s.desk.as_ref().unwrap().invite().unwrap());
+    let call = codebug::pals::Call { id: "x".into(), name: "Ann".into(), task: "the port is closed".into(), far: false, code };
+    b.state().pals.list.lock().unwrap().calls.push(call);
+    b.run_steps(20);
+    click(&mut b, "Friends");
+    click(&mut b, "Join");
+    b.state().pals.list.lock().unwrap().calls.clear();
+    assert_eq!(b.state().tab, Tab::Session);
+    until(&mut a, &mut b, "solution", |a, b| [a, b].iter().all(|h| look(h, |s| s.mood == Mood::Solved)));
+    let _ = std::fs::remove_dir_all(dir);
+}
