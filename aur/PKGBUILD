@@ -16,7 +16,7 @@ provides=('codebug')
 conflicts=('codebug')
 options=('!strip' '!debug')
 source=("$url/releases/download/v$pkgver/codebug-$pkgver-linux-x86_64.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('51adb566a2f5660c04674a47cfc892dfb8c80528e355eff4236c823f94d2c541')
 
 package() {
   cd "codebug-$pkgver"
