@@ -189,7 +189,7 @@ impl App {
 
     fn write_box(&mut self, ui: &mut Ui, p: &Pal, mood: Mood, agent: &str) {
         let id = egui::Id::unique("words");
-        composer(ui, p, id, |ui| {
+        composer(ui, p, id, 0.0, |ui| {
             // grows with the text up to about five lines, going by its height in the last frame
             let tid = id.with("tall");
             let tall = ui.data(|d| d.get_temp(tid)).unwrap_or(34.0_f32).clamp(34.0, 124.0);

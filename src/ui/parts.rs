@@ -2,11 +2,12 @@
 
 use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::{
-    self, Align2, Color32, CursorIcon, FontId, Frame, Label, Painter, Pos2, Rect, Response, RichText, Sense, Shape, Stroke,
-    StrokeKind, TextEdit, Ui, WidgetInfo, accesskit::Role, pos2, vec2,
+    self, Align2, Color32, CursorIcon, FontId, Frame, Label, Painter, Popup, Pos2, Rect, Response, RichText, Sense, Shape,
+    Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, accesskit::Role, pos2, vec2,
 };
 use egui_phosphor::regular as ic;
 
+use super::glow::Glow;
 use super::text;
 use super::theme::{Pal, bold, med, mono, reg};
 use crate::core::{Item, Sort};
@@ -17,6 +18,23 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 
 pub fn ease(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
+}
+
+/// Follows `on` in `secs`, with a soft start and a soft stop.
+pub fn flow(ui: &Ui, id: egui::Id, on: bool, secs: f32) -> f32 {
+    let t = ui.ctx().animate_bool_with_time(id, on, secs);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// How far the menu of a button is open.
+pub fn dropped(ui: &Ui, button: &Response) -> f32 {
+    flow(ui, button.id.with("drop"), Popup::is_id_open(ui.ctx(), Popup::default_response_id(button)), 0.18)
+}
+
+/// A menu that slides out from under its button.
+pub fn menu(ui: &Ui, button: &Response, add: impl FnOnce(&mut Ui)) {
+    let t = dropped(ui, button);
+    Popup::menu(button).gap(8.0 * t - 2.0).show(add);
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -33,16 +51,14 @@ pub fn btn(ui: &mut Ui, p: &Pal, look: Look, icon: &str, label: &str) -> Respons
 
 pub fn btn_on(ui: &mut Ui, p: &Pal, look: Look, icon: &str, label: &str, on: bool) -> Response {
     let (fill, hot_fill, line, ink) = match look {
-        Look::Main => (p.main, mix(p.main, p.bg, 0.14), Color32::TRANSPARENT, p.ink),
+        Look::Main => (p.main, mix(p.main, p.bg, 0.06), Color32::TRANSPARENT, p.ink),
         Look::Plain => (p.raised, p.line, p.line, p.text),
         Look::Quiet => (Color32::TRANSPARENT, p.raised, Color32::TRANSPARENT, p.muted),
         Look::Bad => (Color32::TRANSPARENT, p.bad_dim, p.line, p.bad),
     };
-    let fade = if on { 1.0 } else { 0.4 };
-    let ink = ink.gamma_multiply(fade);
     let paint = ui.painter();
-    let word = paint.layout_no_wrap(label.to_owned(), med(13.5), ink);
-    let pic = (!icon.is_empty()).then(|| paint.layout_no_wrap(icon.to_owned(), reg(16.0), ink));
+    let word = paint.layout_no_wrap(label.to_owned(), med(13.5), Color32::PLACEHOLDER);
+    let pic = (!icon.is_empty()).then(|| paint.layout_no_wrap(icon.to_owned(), reg(16.0), Color32::PLACEHOLDER));
     let gap = if pic.is_some() && !label.is_empty() { 7.0 } else { 0.0 };
     let pic_w = pic.as_ref().map_or(0.0, |g| g.size().x);
     let pad = if label.is_empty() { 10.0 } else { 14.0 };
@@ -50,10 +66,16 @@ pub fn btn_on(ui: &mut Ui, p: &Pal, look: Look, icon: &str, label: &str, on: boo
     let (r, res) = ui.allocate_exact_size(size, if on { Sense::click() } else { Sense::hover() });
     let name = if label.is_empty() { icon } else { label };
     res.widget_info(|| WidgetInfo::labeled(Role::Button, on, name));
-    let hot = ui.ctx().animate_bool_with_time(res.id, on && res.hovered(), 0.12);
-    let down = ui.ctx().animate_bool_with_time(res.id.with("down"), res.is_pointer_button_down_on(), 0.07);
-    let r2 = r.shrink(down * 1.5);
+    let hot = flow(ui, res.id, on && res.hovered(), 0.18);
+    let down = flow(ui, res.id.with("down"), res.is_pointer_button_down_on(), 0.1);
+    let fade = 0.4 + 0.6 * flow(ui, res.id.with("on"), on, 0.25);
+    let ink = ink.gamma_multiply(fade);
+    let r2 = r.shrink2(vec2(2.0, 1.2) * down);
     let paint = ui.painter();
+    if look == Look::Main {
+        let color = p.main.gamma_multiply(0.22 * hot * (1.0 - down));
+        paint.add(egui::Shadow { offset: [0, 2], blur: 16, spread: 0, color }.as_shape(r2, 8));
+    }
     paint.rect(r2, 8, mix(fill, hot_fill, hot).gamma_multiply(fade), Stroke::new(1.0, line), StrokeKind::Inside);
     if res.has_focus() {
         paint.rect_stroke(r2.expand(2.0), 10, Stroke::new(2.0, p.friend), StrokeKind::Outside);
@@ -131,8 +153,8 @@ pub fn seg(ui: &mut Ui, p: &Pal, id: &str, names: &[&str], at: usize) -> Option<
         x += w;
     }
     let to = spots[at.min(spots.len() - 1)];
-    let l = ui.ctx().animate_value_with_time(id.with("l"), to.left() - r.left(), 0.14);
-    let w = ui.ctx().animate_value_with_time(id.with("w"), to.width(), 0.14);
+    let l = ui.ctx().animate_value_with_time(id.with("l"), to.left() - r.left(), 0.2);
+    let w = ui.ctx().animate_value_with_time(id.with("w"), to.width(), 0.2);
     ui.painter().rect_filled(Rect::from_min_size(pos2(r.left() + l, to.top()), vec2(w, 30.0)), 7, p.raised);
     let mut hit = None;
     for (i, (spot, g)) in spots.iter().zip(words).enumerate() {
@@ -156,13 +178,16 @@ pub fn switch(ui: &mut Ui, p: &Pal, name: &str, on: &mut bool) -> bool {
         *on = !*on;
     }
     res.widget_info(|| WidgetInfo::selected(Role::Switch, true, *on, name));
-    let t = ui.ctx().animate_bool_with_time(res.id, *on, 0.14);
+    let t = flow(ui, res.id, *on, 0.22);
+    let push = flow(ui, res.id.with("down"), res.is_pointer_button_down_on(), 0.12);
     ui.painter().rect_filled(r, 12, mix(p.line, p.main, t));
     if res.has_focus() {
         ui.painter().rect_stroke(r.expand(2.0), 14, Stroke::new(2.0, p.friend), StrokeKind::Outside);
     }
     let x = egui::lerp(r.left() + 12.0..=r.right() - 12.0, t);
-    ui.painter().circle_filled(pos2(x, r.center().y), 8.0, mix(p.text, p.ink, t));
+    // the knob gets wider while it is held, away from the side it rests on
+    let knob = Rect::from_center_size(pos2(x + 2.5 * push * (1.0 - 2.0 * t), r.center().y), vec2(16.0 + 5.0 * push, 16.0));
+    ui.painter().rect_filled(knob, 8, mix(p.text, p.ink, t));
     let hit = res.clicked();
     res.on_hover_cursor(CursorIcon::PointingHand);
     hit
@@ -194,8 +219,9 @@ pub fn cut(paint: &Painter, at: Pos2, wide: f32, s: &str, font: FontId, color: C
 pub fn icon_btn(ui: &mut Ui, p: &Pal, icon: &str, name: &str) -> Response {
     let (r, res) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
     res.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
-    let hot = ui.ctx().animate_bool_with_time(res.id, res.hovered() || res.has_focus(), 0.12);
-    ui.painter().rect_filled(r, 9, p.raised.gamma_multiply(hot));
+    let hot = flow(ui, res.id, res.hovered() || res.has_focus(), 0.18);
+    let down = flow(ui, res.id.with("down"), res.is_pointer_button_down_on(), 0.1);
+    ui.painter().rect_filled(r.shrink(2.0 - 2.0 * hot + 2.0 * down), 9, p.raised.gamma_multiply(hot));
     ui.painter().text(r.center(), Align2::CENTER_CENTER, icon, reg(17.0), mix(p.muted, p.text, hot));
     res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(name)
 }
@@ -204,10 +230,11 @@ pub fn icon_btn(ui: &mut Ui, p: &Pal, icon: &str, name: &str) -> Response {
 pub fn round(ui: &mut Ui, p: &Pal, icon: &str, name: &str, on: bool) -> Response {
     let (r, res) = ui.allocate_exact_size(vec2(34.0, 34.0), if on { Sense::click() } else { Sense::hover() });
     res.widget_info(|| WidgetInfo::labeled(Role::Button, on, name));
-    let t = ui.ctx().animate_bool_with_time(res.id.with("on"), on, 0.16);
-    let hot = ui.ctx().animate_bool_with_time(res.id, on && res.hovered(), 0.12);
+    let t = ui.ctx().animate_bool_with_time(res.id.with("on"), on, 0.2);
+    let hot = flow(ui, res.id, on && res.hovered(), 0.18);
+    let down = flow(ui, res.id.with("down"), res.is_pointer_button_down_on(), 0.1);
     let fill = mix(p.raised, mix(p.main, p.bg, hot * 0.14), t);
-    ui.painter().circle_filled(r.center(), 17.0 - res.is_pointer_button_down_on() as u8 as f32, fill);
+    ui.painter().circle_filled(r.center(), 16.0 + t + hot * 0.6 - down * 2.0, fill);
     if res.has_focus() {
         ui.painter().circle_stroke(r.center(), 19.0, Stroke::new(2.0, p.friend));
     }
@@ -221,14 +248,19 @@ pub fn chip(ui: &mut Ui, p: &Pal, icon: &str, label: &str, menu: bool) -> Respon
     let w = g.size().x + 36.0 + if menu { 16.0 } else { 0.0 };
     let (r, res) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
     res.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
-    let hot = ui.ctx().animate_bool_with_time(res.id, res.hovered() || res.has_focus(), 0.12);
+    let open = if menu { dropped(ui, &res) } else { 0.0 };
+    let hot = flow(ui, res.id, res.hovered() || res.has_focus(), 0.18).max(open);
+    let down = flow(ui, res.id.with("down"), res.is_pointer_button_down_on(), 0.1);
     let ink = mix(p.muted, p.text, hot);
     let y = r.center().y;
-    ui.painter().rect_filled(r, 9, p.raised.gamma_multiply(hot));
+    ui.painter().rect_filled(r.shrink(down * 1.5), 9, p.raised.gamma_multiply(hot));
     ui.painter().text(pos2(r.left() + 9.0, y), Align2::LEFT_CENTER, icon, reg(15.0), ink);
     ui.painter().galley(pos2(r.left() + 29.0, y - g.size().y / 2.0), g, ink);
     if menu {
-        ui.painter().text(pos2(r.right() - 8.0, y), Align2::RIGHT_CENTER, ic::CARET_DOWN, reg(11.0), ink);
+        let g = ui.painter().layout_no_wrap(ic::CARET_DOWN.to_owned(), reg(11.0), ink);
+        let at = pos2(r.right() - 8.0 - g.size().x, y - g.size().y / 2.0);
+        let turn = open * std::f32::consts::PI;
+        ui.painter().add(egui::epaint::TextShape::new(at, g, ink).with_angle_and_anchor(turn, Align2::CENTER_CENTER));
     }
     res.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -237,7 +269,7 @@ pub fn chip(ui: &mut Ui, p: &Pal, icon: &str, label: &str, menu: bool) -> Respon
 pub fn pick(ui: &mut Ui, p: &Pal, wide: f32, name: &str, hint: &str, on: bool) -> bool {
     let (r, res) = ui.allocate_exact_size(vec2(wide, 48.0), Sense::click());
     res.widget_info(|| WidgetInfo::selected(Role::MenuItemRadio, true, on, name));
-    let hot = ui.ctx().animate_bool_with_time(res.id, res.hovered() || res.has_focus(), 0.1);
+    let hot = flow(ui, res.id, res.hovered() || res.has_focus(), 0.14);
     ui.painter().rect_filled(r, 9, p.raised.gamma_multiply(hot));
     let paint = ui.painter();
     let wide = wide - 44.0;
@@ -251,11 +283,19 @@ pub fn pick(ui: &mut Ui, p: &Pal, wide: f32, name: &str, hint: &str, on: bool) -
 
 /// A row of the sidebar.
 pub fn nav(ui: &mut Ui, p: &Pal, icon: &str, name: &str, note: &str, on: bool, dot: bool) -> bool {
+    let under = ui.painter().add(Shape::Noop);
+    let (r, sel, hit) = nav_row(ui, p, icon, name, note, on, dot);
+    ui.painter().set(under, egui::epaint::RectShape::filled(r, 9, p.raised.gamma_multiply(sel)));
+    hit
+}
+
+/// The same without the mark of the open page, for rows that share one which glides between them.
+pub fn nav_row(ui: &mut Ui, p: &Pal, icon: &str, name: &str, note: &str, on: bool, dot: bool) -> (Rect, f32, bool) {
     let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
     res.widget_info(|| WidgetInfo::selected(Role::Tab, true, on, name));
-    let sel = ui.ctx().animate_bool_with_time(res.id.with("on"), on, 0.16);
-    let hot = ui.ctx().animate_bool_with_time(res.id, res.hovered() || res.has_focus(), 0.1);
-    ui.painter().rect_filled(r, 9, p.raised.gamma_multiply(sel.max(hot * 0.5)));
+    let sel = flow(ui, res.id.with("on"), on, 0.2);
+    let hot = flow(ui, res.id, res.hovered() || res.has_focus(), 0.16);
+    ui.painter().rect_filled(r, 9, p.raised.gamma_multiply(hot * 0.5 * (1.0 - sel)));
     let ink = mix(p.muted, p.text, sel.max(hot));
     let (paint, y) = (ui.painter(), r.center().y);
     let mut x = r.left() + 11.0;
@@ -272,7 +312,7 @@ pub fn nav(ui: &mut Ui, p: &Pal, icon: &str, name: &str, note: &str, on: bool, d
         end = paint.text(pos2(end, y), Align2::RIGHT_CENTER, note, reg(12.0), p.faint).left() - 8.0;
     }
     cut(paint, pos2(x, y), end - x, name, reg(13.5), ink);
-    res.on_hover_cursor(CursorIcon::PointingHand).clicked()
+    (r, sel, res.on_hover_cursor(CursorIcon::PointingHand).clicked())
 }
 
 /// Everything readable sits in one centred column.
@@ -292,26 +332,28 @@ pub fn column<R>(ui: &mut Ui, wide: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
-/// The rounded box you write in.
-pub fn composer<R>(ui: &mut Ui, p: &Pal, id: egui::Id, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let on = ui.ctx().animate_bool_with_time(id.with("glow"), ui.memory(|m| m.has_focus(id)), 0.14);
-    Frame::new()
-        .fill(p.panel)
-        .stroke(Stroke::new(1.0, mix(p.line, p.faint, on)))
-        .corner_radius(18)
-        .shadow(egui::Shadow {
-            offset: [0, 6],
-            blur: 22,
-            spread: 0,
-            color: Color32::from_black_alpha(if p.dark { 90 } else { 16 }),
-        })
-        .inner_margin(egui::Margin { left: 12, right: 10, top: 10, bottom: 10 })
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
-            add(ui)
-        })
-        .inner
+/// The rounded box you write in, with the light around it. `rest` is how much of it is always there.
+pub fn composer<R>(ui: &mut Ui, p: &Pal, id: egui::Id, rest: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let glow = Glow { bend: 18.0, rest, power: if rest > 0.0 { 1.0 } else { 0.7 } };
+    glow.show(ui, p, id, |ui| {
+        let res = Frame::new()
+            .fill(p.panel)
+            .stroke(Stroke::new(1.0, p.line))
+            .corner_radius(18)
+            .shadow(egui::Shadow {
+                offset: [0, 6],
+                blur: 22,
+                spread: 0,
+                color: Color32::from_black_alpha(if p.dark { 60 } else { 10 }),
+            })
+            .inner_margin(egui::Margin { left: 12, right: 10, top: 10, bottom: 10 })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
+                add(ui)
+            });
+        (res.inner, res.response.rect)
+    })
 }
 
 /// One thing in the timeline. `t` runs from 0 to 1 while it rises into place.

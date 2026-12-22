@@ -2,11 +2,11 @@
 
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, Frame, Id, Layout, Panel, PointerButton, Pos2, Rect, ResizeDirection as Dir,
-    ScrollArea, Sense, Stroke, Ui, UiBuilder, ViewportCommand, WidgetInfo, accesskit::Role, pos2, vec2,
+    ScrollArea, Sense, Shape, Stroke, Ui, UiBuilder, ViewportCommand, WidgetInfo, accesskit::Role, pos2, vec2,
 };
 use egui_phosphor::regular as ic;
 
-use super::parts::{Look, btn, cut, icon_btn, mix, nav, say};
+use super::parts::{Look, btn, cut, flow, icon_btn, mix, nav, nav_row, say};
 use super::theme::{Pal, med, reg};
 use super::{App, Relay, Tab, history, intro};
 use crate::core::{Do, Phase};
@@ -215,9 +215,13 @@ impl App {
             let idle = self.core.state.lock().unwrap().phase == Phase::Idle;
             let (icon, name) = if idle { (ic::PLUS, "New session") } else { (ic::CHAT_CIRCLE_DOTS, "Current session") };
             let on = self.tab == Tab::Session;
-            if nav(ui, p, icon, name, "", on, self.asks > 0 && !on) {
+            let under = ui.painter().add(Shape::Noop);
+            let mut open: Option<Rect> = None;
+            let (r, _, hit) = nav_row(ui, p, icon, name, "", on, self.asks > 0 && !on);
+            if hit {
                 self.go_to(Tab::Session, now);
             }
+            open = open.or(on.then_some(r));
             let n = self.changes.lock().unwrap().len();
             let count = if n > 0 { n.to_string() } else { String::new() };
             for (t, icon, name, note) in [
@@ -225,10 +229,23 @@ impl App {
                 (Tab::Changes, ic::GIT_DIFF, "Changes", count.as_str()),
                 (Tab::Run, ic::TERMINAL_WINDOW, "Run", ""),
             ] {
-                if nav(ui, p, icon, name, note, self.tab == t, false) {
+                let on = self.tab == t;
+                let (r, _, hit) = nav_row(ui, p, icon, name, note, on, false);
+                if hit {
                     self.go_to(t, now);
                 }
+                open = open.or(on.then_some(r));
             }
+            // one mark for all of them, it glides to the open page
+            let id = Id::unique("nav-mark");
+            let seen = flow(ui, id, open.is_some(), 0.2);
+            let top = ui.max_rect().top();
+            let to = open.map_or_else(|| ui.data(|d| d.get_temp(id)).unwrap_or(0.0), |o| o.top() - top);
+            ui.data_mut(|d| d.insert_temp(id, to));
+            let secs = if p.still || seen < 0.05 { 0.0 } else { 0.2 };
+            let y = top + ui.ctx().animate_value_with_time(id.with("y"), to, secs);
+            let mark = Rect::from_min_size(pos2(r.left(), y), r.size());
+            ui.painter().set(under, egui::epaint::RectShape::filled(mark, 9, p.raised.gamma_multiply(seen)));
             ui.add_space(18.0);
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
             ui.painter().text(pos2(r.left() + 11.0, r.center().y), Align2::LEFT_CENTER, "Past sessions", med(12.5), p.faint);

@@ -7,6 +7,8 @@ use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontF
 #[derive(Clone, Copy)]
 pub struct Pal {
     pub dark: bool,
+    /// no motion, from the settings
+    pub still: bool,
     /// around the page: title bar and sidebar
     pub shell: Color32,
     pub bg: Color32,
@@ -34,6 +36,7 @@ pub const fn hex(n: u32) -> Color32 {
 
 pub const night: Pal = Pal {
     dark: true,
+    still: false,
     shell: hex(0x131315),
     bg: hex(0x0a0a0b),
     panel: hex(0x161618),
@@ -56,6 +59,7 @@ pub const night: Pal = Pal {
 
 pub const day: Pal = Pal {
     dark: false,
+    still: false,
     shell: hex(0xf0f0f2),
     bg: hex(0xfcfcfd),
     panel: hex(0xffffff),
@@ -131,6 +135,7 @@ pub fn style(ctx: &egui::Context, p: &Pal) {
         ]
         .into();
         s.spacing.item_spacing = vec2(8.0, 8.0);
+        s.animation_time = 0.16;
         s.spacing.button_padding = vec2(12.0, 8.0);
         let v = &mut s.visuals;
         v.dark_mode = p.dark;

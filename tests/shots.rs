@@ -4,6 +4,7 @@ use codebug::agent::{Ask, Kind, Status, What};
 use codebug::core::{Item, Mood, Peer, Phase, Sort, State};
 use codebug::store::{Cfg, Log, now};
 use codebug::ui::{App, Relay, Tab};
+use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
@@ -206,4 +207,46 @@ fn start() {
     };
     film(false, "0-dark");
     film(true, "0-light");
+}
+
+/// The light around the box: untouched, with the mouse near it, and while writing.
+#[test]
+fn light() {
+    for (light, name) in [(false, "9-dark"), (true, "9-light")] {
+        let mut h = Harness::builder()
+            .with_size([1220.0, 800.0])
+            .with_step_dt(0.05)
+            .allow_missing_glyphs()
+            .wgpu()
+            .build_eframe(|cc| App::new(&cc.egui_ctx, Cfg { light, ready: true, ..Default::default() }, false));
+        *h.state_mut().status.lock().unwrap() = [Status::Ready, Status::SignIn, Status::Missing];
+        let mut n = 0;
+        let mut snap = |h: &mut Harness<App>, steps: usize| {
+            h.run_steps(steps);
+            n += 1;
+            std::fs::create_dir_all("shots").unwrap();
+            h.render().expect("render").save(format!("shots/{name}-{n}.png")).unwrap();
+        };
+        snap(&mut h, 30);
+        let at = egui::pos2(480.0, 345.0);
+        h.event(egui::Event::PointerMoved(at));
+        snap(&mut h, 14);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            h.run_steps(1);
+        }
+        snap(&mut h, 6);
+        assert!(h.ctx.memory(|m| m.focused().is_some()), "a click on the box starts writing");
+        snap(&mut h, 20);
+        h.event(egui::Event::Text("Build a small game".into()));
+        snap(&mut h, 6);
+        h.get_by_label("Ask me").click();
+        snap(&mut h, 3);
+        snap(&mut h, 8);
+    }
 }

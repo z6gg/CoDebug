@@ -1,14 +1,23 @@
-use eframe::egui::{
-    self, Align, Frame, Key, Label, Layout, Popup, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, UiBuilder, vec2,
-};
+use eframe::egui::{self, Align, Frame, Key, Label, Layout, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, UiBuilder, vec2};
 use egui_phosphor::regular as ic;
 
-use super::parts::{Look, btn, btn_on, card, chip, column, composer, edit, pick, say, title};
+use super::glow::Glow;
+use super::intro::soft;
+use super::parts::{Look, btn, btn_on, card, chip, column, composer, edit, menu, pick, say, title};
 use super::theme::{Pal, bold, med, mono, reg};
 use super::{App, Relay};
 use crate::agent::{Access, Status, kinds};
 use crate::core::{Do, Phase};
 use crate::net;
+
+/// What the empty box suggests, one after the other.
+const ideas: [&str; 5] = [
+    "Something to build, change, figure out or fix",
+    "Build a small game we can both play",
+    "Connect my website to your server",
+    "Find out why it only works on my PC",
+    "Clean up the code before we share it",
+];
 
 pub const access: [(Access, &str, &str); 3] = [
     (Access::Read, "Read only", "It reads files, but never edits or runs anything"),
@@ -31,19 +40,49 @@ impl App {
             ui.add_space(((ui.available_height() - 470.0) * 0.45).max(28.0));
             Frame::new().inner_margin(egui::Margin::symmetric(24, 0)).show(ui, |ui| {
                 column(ui, 700.0, |ui| {
-                    ui.vertical_centered(|ui| {
-                        say(ui, "What should we work on together?", bold(28.0), p.text);
-                        say(ui, "Your agent and your friend's agent team up on it, across both PCs.", reg(14.5), p.muted);
+                    self.step(ui, 0, |_, ui| {
+                        ui.vertical_centered(|ui| {
+                            say(ui, "What should we work on together?", bold(28.0), p.text);
+                            say(ui, "Your agent and your friend's agent team up on it, across both PCs.", reg(14.5), p.muted);
+                        });
                     });
-                    ui.add_space(16.0);
-                    self.start_form(ui, p);
-                    ui.add_space(30.0);
-                    self.join_form(ui, p);
                     ui.add_space(18.0);
-                    self.reach(ui, p);
+                    self.step(ui, 1, |app, ui| app.start_form(ui, p));
+                    ui.add_space(32.0);
+                    self.step(ui, 2, |app, ui| app.join_form(ui, p));
+                    ui.add_space(18.0);
+                    self.step(ui, 3, |app, ui| app.reach(ui, p));
                 });
             });
         });
+    }
+
+    /// The parts of the page show up one after the other.
+    fn step(&mut self, ui: &mut Ui, n: usize, add: impl FnOnce(&mut Self, &mut Ui)) {
+        let late = 0.08 * n as f32 + if self.intro.is_some() { 0.35 } else { 0.0 };
+        let t = (ui.input(|i| i.time) - self.tab_at) as f32 - late;
+        ui.scope(|ui| {
+            if t < 0.45 && !self.cfg.still {
+                ui.multiply_opacity(soft(t / 0.45));
+                ui.ctx().request_repaint();
+            }
+            add(self, ui);
+        });
+    }
+
+    /// The suggestion in the empty box, fading over to the next one every few seconds.
+    fn idea(&self, ui: &Ui, p: &Pal, at: egui::Pos2) {
+        let every = 6.0;
+        let t = if self.cfg.still { 1.0 } else { (ui.input(|i| i.time) - self.tab_at) as f32 };
+        let (n, t) = ((t / every) as usize, t % every);
+        let come = if n == 0 { 1.0 } else { soft(t / 0.7) };
+        let go = soft((t - every + 0.5) / 0.5);
+        if !self.cfg.still && (come < 1.0 || go > 0.0) {
+            ui.ctx().request_repaint();
+        }
+        let y = 7.0 * (1.0 - come) - 7.0 * go;
+        let ink = p.faint.gamma_multiply(come * (1.0 - go));
+        ui.painter().text(at + vec2(0.0, y), egui::Align2::LEFT_TOP, ideas[n % ideas.len()], reg(14.0), ink);
     }
 
     fn start_form(&mut self, ui: &mut Ui, p: &Pal) {
@@ -55,10 +94,15 @@ impl App {
         }
         let id = egui::Id::unique("task");
         let why = self.missing(true);
-        composer(ui, p, id, |ui| {
-            let e = edit(TextEdit::multiline(&mut self.cfg.task), p, "Something to build, change, figure out or fix");
+        composer(ui, p, id, 1.0, |ui| {
+            let e = edit(TextEdit::multiline(&mut self.cfg.task), p, "");
             let e = e.frame(Frame::NONE.inner_margin(egui::Margin::symmetric(6, 6)));
-            ui.add(e.id(id).desired_rows(3).desired_width(f32::INFINITY));
+            // the real hint stays for screen readers, the one you see is drawn by `idea`
+            let hint = RichText::new(ideas[0]).color(egui::Color32::TRANSPARENT);
+            let out = e.hint_text(hint).id(id).desired_rows(3).desired_width(f32::INFINITY).show(ui);
+            if self.cfg.task.is_empty() {
+                self.idea(ui, p, out.galley_pos);
+            }
             ui.horizontal(|ui| {
                 let dir = self.folder().and_then(|d| Some(d.file_name()?.to_string_lossy().into_owned()));
                 let c = chip(ui, p, ic::FOLDER, dir.as_deref().unwrap_or("Choose folder"), false);
@@ -134,7 +178,7 @@ impl App {
 
     fn agent_menu(&mut self, ui: &mut Ui, p: &Pal) {
         let c = chip(ui, p, ic::CODE_SIMPLE, self.cfg.kind.name(), true);
-        Popup::menu(&c).gap(6.0).show(|ui| {
+        menu(ui, &c, |ui| {
             for k in kinds {
                 if pick(ui, p, 230.0, k.name(), status_word(&self.agent_status(k)), k == self.cfg.kind) {
                     self.cfg.kind = k;
@@ -145,7 +189,7 @@ impl App {
 
     pub fn access_menu(&mut self, ui: &mut Ui, p: &Pal) {
         let c = chip(ui, p, ic::LOCK_SIMPLE, access[self.cfg.access as usize].1, true);
-        Popup::menu(&c).gap(6.0).show(|ui| {
+        menu(ui, &c, |ui| {
             for (a, name, hint) in access {
                 if pick(ui, p, 400.0, name, hint, a == self.cfg.access) {
                     self.cfg.access = a;
@@ -159,27 +203,30 @@ impl App {
         say(ui, "Or join a friend", med(13.5), p.muted);
         let id = egui::Id::unique("code");
         let (ok, why) = (net::valid(&self.code_in), self.missing(false));
-        Frame::new()
-            .fill(p.panel)
-            .stroke(Stroke::new(1.0, p.line))
-            .corner_radius(16)
-            .inner_margin(egui::Margin { left: 16, right: 8, top: 7, bottom: 7 })
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                // a fixed height, or the row fills the page
-                ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), Layout::right_to_left(Align::Center), |ui| {
-                    let look = if ok { Look::Main } else { Look::Plain };
-                    let hit = btn_on(ui, p, look, "", "Join session", ok && why.is_none()).clicked();
-                    let e = edit(TextEdit::singleline(&mut self.code_in), p, "Paste the invite code they sent you");
-                    let r = ui.add(e.id(id).desired_width(f32::INFINITY));
-                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if (hit || enter && ok && why.is_none())
-                        && let Some(g) = self.go()
-                    {
-                        self.core.act(Do::Join(g, std::mem::take(&mut self.code_in)));
-                    }
+        Glow { bend: 16.0, rest: 0.0, power: 0.75 }.show(ui, p, id, |ui| {
+            let res = Frame::new()
+                .fill(p.panel)
+                .stroke(Stroke::new(1.0, p.line))
+                .corner_radius(16)
+                .inner_margin(egui::Margin { left: 16, right: 8, top: 7, bottom: 7 })
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    // a fixed height, or the row fills the page
+                    ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), Layout::right_to_left(Align::Center), |ui| {
+                        let look = if ok { Look::Main } else { Look::Plain };
+                        let hit = btn_on(ui, p, look, "", "Join session", ok && why.is_none()).clicked();
+                        let e = edit(TextEdit::singleline(&mut self.code_in), p, "Paste the invite code they sent you");
+                        let r = ui.add(e.id(id).desired_width(f32::INFINITY));
+                        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        if (hit || enter && ok && why.is_none())
+                            && let Some(g) = self.go()
+                        {
+                            self.core.act(Do::Join(g, std::mem::take(&mut self.code_in)));
+                        }
+                    });
                 });
-            });
+            ((), res.response.rect)
+        });
         match why {
             _ if self.code_in.is_empty() => {}
             _ if !ok => {

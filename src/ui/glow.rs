@@ -1,0 +1,155 @@
+//! The light around the box you write in. It drifts slowly through the colours of the
+//! logo, is brighter next to the mouse, and spreads from where you click.
+
+use std::f32::consts::{FRAC_PI_2, TAU};
+
+use eframe::egui::{Color32, Event, Id, Mesh, Pos2, Rect, Sense, Shape, Ui, Vec2, pos2, vec2};
+
+use super::intro::{soft, tint};
+use super::parts::mix;
+use super::theme::{Pal, hex};
+
+pub struct Glow {
+    pub bend: f32,
+    /// how much there is when nobody touches the box
+    pub rest: f32,
+    pub power: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Feel {
+    r: Rect,
+    turn: f32,
+    hover: f32,
+    focus: f32,
+    heat: f32,
+    warm: f32,
+    mouse: Pos2,
+    from: Pos2,
+}
+
+/// The colours in a circle: 0 and 1 are the same place.
+fn wheel(f: f32) -> Color32 {
+    const stops: [u32; 6] = [0xff9a52, 0xf0648c, 0xa066f2, 0x5a78ff, 0x4aa8ff, 0x9a6cf4];
+    let x = f.rem_euclid(1.0) * 6.0;
+    let i = x as usize % 6;
+    mix(hex(stops[i]), hex(stops[(i + 1) % 6]), soft(x.fract()))
+}
+
+/// Points along a rounded box, each with the direction that leads away from it.
+fn outline(r: Rect, bend: f32) -> Vec<(Pos2, Vec2)> {
+    let r2 = r.shrink(bend);
+    let mut v = vec![];
+    let corners = [r2.right_bottom(), r2.left_bottom(), r2.left_top(), r2.right_top()];
+    for (i, c) in corners.into_iter().enumerate() {
+        for j in 0..=12 {
+            let w = FRAC_PI_2 * (i as f32 + j as f32 / 12.0);
+            let out = vec2(w.cos(), w.sin());
+            v.push((c + out * bend, out));
+        }
+        // the straight side after it, in small steps so the colours can change along it
+        let out = [vec2(0.0, 1.0), vec2(-1.0, 0.0), vec2(0.0, -1.0), vec2(1.0, 0.0)][i];
+        let (a, b) = (c + out * bend, corners[(i + 1) % 4] + out * bend);
+        let n = (a.distance(b) / 14.0) as usize;
+        v.extend((1..n).map(|j| (a.lerp(b, j as f32 / n as f32), out)));
+    }
+    v
+}
+
+/// A band along the outline: `rows` are distances from the edge, `c` colours a point at one of them.
+fn band(line: &[(Pos2, Vec2)], rows: &[f32], c: impl Fn(usize, f32) -> Color32) -> Shape {
+    let mut m = Mesh::default();
+    let (n, k) = (line.len() as u32, rows.len() as u32);
+    for (i, (at, out)) in line.iter().enumerate() {
+        for d in rows {
+            m.colored_vertex(*at + *out * *d, c(i, *d));
+        }
+    }
+    for i in 0..n {
+        for q in 0..k - 1 {
+            let (a, b) = (i * k + q, (i + 1) % n * k + q);
+            m.add_triangle(a, a + 1, b);
+            m.add_triangle(a + 1, b + 1, b);
+        }
+    }
+    Shape::mesh(m)
+}
+
+impl Glow {
+    /// Puts the light around what `add` draws. `id` is the text field inside, `add` returns its box.
+    pub fn show<R>(self, ui: &mut Ui, p: &Pal, id: Id, add: impl FnOnce(&mut Ui) -> (R, Rect)) -> R {
+        let key = id.with("feel");
+        let was: Option<Feel> = ui.data(|d| d.get_temp(key));
+        if let Some(f) = was {
+            // anywhere on the box starts writing, the buttons on it come later and win
+            if ui.interact(f.r, id.with("box"), Sense::CLICK).clicked() {
+                ui.memory_mut(|m| m.request_focus(id));
+            }
+        }
+        let under = ui.painter().add(Shape::Noop);
+        let (out, r) = add(ui);
+
+        let mid = pos2(r.center().x, r.bottom());
+        let mut f = was.unwrap_or(Feel { r, turn: 0.08, hover: 0.0, focus: 0.0, heat: 0.0, warm: 0.0, mouse: mid, from: mid });
+        f.r = r;
+        let on = ui.memory(|m| m.has_focus(id));
+        let over = ui.rect_contains_pointer(r.expand(6.0));
+        let (dt, mouse, typed, awake) = ui.input(|i| {
+            let typed = i.events.iter().any(|e| matches!(e, Event::Text(_) | Event::Paste(_)));
+            (i.unstable_dt.min(0.05), i.pointer.latest_pos(), typed, i.viewport().focused != Some(false))
+        });
+        let near = |speed: f32| 1.0 - (-dt * speed).exp();
+        if let Some(m) = mouse.filter(|_| over) {
+            f.mouse = if f.hover < 0.02 { m } else { f.mouse.lerp(m, near(12.0)) };
+            if f.focus == 0.0 {
+                f.from = m;
+            }
+        }
+        if on && typed {
+            f.heat = 1.0;
+        }
+        if p.still {
+            (f.hover, f.focus, f.warm) = (0.0, on as u8 as f32, 0.0);
+        } else {
+            f.hover += (over as u8 as f32 - f.hover) * near(7.0);
+            f.focus = (f.focus + if on { dt / 0.9 } else { -dt / 0.7 }).clamp(0.0, 1.0);
+            f.heat *= (-dt * 1.4).exp();
+            f.warm += (f.heat - f.warm) * near(5.0);
+            f.turn = (f.turn + dt * (0.03 + 0.02 * f.warm)).fract();
+        }
+        ui.data_mut(|d| d.insert_temp(key, f));
+        if !p.still {
+            if on || over || f.focus > 0.0 || f.hover > 0.01 {
+                ui.ctx().request_repaint();
+            } else if self.rest > 0.0 && awake {
+                // it drifts so slowly that a few frames are enough
+                ui.ctx().request_repaint_after_secs(0.05);
+            }
+        }
+
+        let line = outline(r, self.bend);
+        let seen: Vec<(Color32, f32, f32)> = line
+            .iter()
+            .map(|(at, _)| {
+                let to = *at - r.center();
+                let c = wheel((to.y / r.height()).atan2(to.x / r.width()) / TAU + f.turn);
+                // the far side lights up a little later than where you clicked
+                let far = at.distance(f.from) / r.width();
+                let lit = soft(f.focus * 1.6 - far * 0.6);
+                let spot = f.hover * (-(at.distance(f.mouse) / 150.0).powi(2)).exp();
+                let halo = self.rest * 0.30 + lit * (0.30 + 0.12 * f.warm) + spot * 0.20;
+                let edge = self.rest * 0.40 + lit * 0.70 + spot * 0.75;
+                (c, (halo * self.power).min(1.0), (edge * self.power).min(1.0))
+            })
+            .collect();
+        let far = 26.0 + 16.0 * soft(f.focus) + 6.0 * f.warm;
+        let rows = [0.0, 0.08, 0.18, 0.3, 0.45, 0.62, 0.8, 1.0].map(|d| d * far);
+        let halo = band(&line, &rows, |i, d| tint(seen[i].0, seen[i].1 * (1.0 - d / far).powf(2.4), p));
+        ui.painter().set(under, halo);
+        let edge = band(&line, &[-1.9, -1.2, -0.3, 0.4], |i, d| {
+            if d < -1.5 || d > 0.0 { Color32::TRANSPARENT } else { seen[i].0.gamma_multiply(seen[i].2) }
+        });
+        ui.painter().add(edge);
+        out
+    }
+}

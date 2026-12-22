@@ -1,6 +1,7 @@
 mod changes;
 mod code;
 mod files;
+mod glow;
 mod history;
 mod home;
 mod intro;
@@ -195,7 +196,7 @@ impl App {
     }
 
     fn pal(&self) -> Pal {
-        if self.cfg.light { theme::day } else { theme::night }
+        Pal { still: self.cfg.still, ..if self.cfg.light { theme::day } else { theme::night } }
     }
 
     pub fn agent_status(&self, k: Kind) -> Status {

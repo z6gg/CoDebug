@@ -102,7 +102,7 @@ pub fn soft(t: f32) -> f32 {
 }
 
 /// On a dark page colours add up like light, on a light one they lie on top like ink.
-fn tint(c: Color32, k: f32, p: &Pal) -> Color32 {
+pub fn tint(c: Color32, k: f32, p: &Pal) -> Color32 {
     let k = k.clamp(0.0, 1.0);
     if p.dark {
         let f = |v: u8| (v as f32 * k) as u8;
