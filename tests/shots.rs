@@ -228,7 +228,7 @@ fn light() {
             h.render().expect("render").save(format!("shots/{name}-{n}.png")).unwrap();
         };
         snap(&mut h, 30);
-        let at = egui::pos2(480.0, 345.0);
+        let at = egui::pos2(800.0, 362.0);
         h.event(egui::Event::PointerMoved(at));
         snap(&mut h, 14);
         for pressed in [true, false] {

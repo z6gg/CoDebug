@@ -137,14 +137,17 @@ impl Glow {
                 let far = at.distance(f.from) / r.width();
                 let lit = soft(f.focus * 1.6 - far * 0.6);
                 let spot = f.hover * (-(at.distance(f.mouse) / 150.0).powi(2)).exp();
-                let halo = self.rest * 0.30 + lit * (0.30 + 0.12 * f.warm) + spot * 0.20;
-                let edge = self.rest * 0.40 + lit * 0.70 + spot * 0.75;
+                // at rest only a hint of it, and not evenly all around
+                let rest =
+                    self.rest * (0.75 + 0.25 * ((at.x - r.left()) / r.width() * TAU + f.turn * TAU * 2.0).sin()) * (1.0 - lit);
+                let halo = rest * 0.15 + lit * (0.38 + 0.12 * f.warm) + spot * 0.16;
+                let edge = rest * 0.26 + lit * 0.80 + spot * 0.70;
                 (c, (halo * self.power).min(1.0), (edge * self.power).min(1.0))
             })
             .collect();
-        let far = 26.0 + 16.0 * soft(f.focus) + 6.0 * f.warm;
+        let far = 34.0 + 22.0 * soft(f.focus) + 6.0 * f.warm;
         let rows = [0.0, 0.08, 0.18, 0.3, 0.45, 0.62, 0.8, 1.0].map(|d| d * far);
-        let halo = band(&line, &rows, |i, d| tint(seen[i].0, seen[i].1 * (1.0 - d / far).powf(2.4), p));
+        let halo = band(&line, &rows, |i, d| tint(seen[i].0, seen[i].1 * (1.0 - d / far).powf(2.8), p));
         ui.painter().set(under, halo);
         let edge = band(&line, &[-1.9, -1.2, -0.3, 0.4], |i, d| {
             if d < -1.5 || d > 0.0 { Color32::TRANSPARENT } else { seen[i].0.gamma_multiply(seen[i].2) }

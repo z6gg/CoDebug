@@ -97,9 +97,8 @@ impl App {
         composer(ui, p, id, 1.0, |ui| {
             let e = edit(TextEdit::multiline(&mut self.cfg.task), p, "");
             let e = e.frame(Frame::NONE.inner_margin(egui::Margin::symmetric(6, 6)));
-            // the real hint stays for screen readers, the one you see is drawn by `idea`
-            let hint = RichText::new(ideas[0]).color(egui::Color32::TRANSPARENT);
-            let out = e.hint_text(hint).id(id).desired_rows(3).desired_width(f32::INFINITY).show(ui);
+            let out = e.id(id).desired_rows(3).desired_width(f32::INFINITY).show(ui);
+            ui.ctx().accesskit_node_builder(id, |b| b.set_label("What to work on"));
             if self.cfg.task.is_empty() {
                 self.idea(ui, p, out.galley_pos);
             }
