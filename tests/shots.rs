@@ -339,6 +339,8 @@ fn travel() {
         for steps in [4, 5, 20] {
             snap(&mut h, steps);
         }
+        h.get_by_label("Install").scroll_to_me();
+        snap(&mut h, 20);
         h.get_by_label("Install").click();
         for steps in [3, 12] {
             snap(&mut h, steps);

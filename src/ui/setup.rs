@@ -440,7 +440,7 @@ impl App {
         row(ui, 2, 240.0, |ui, n| {
             let endless = n == 1;
             let (name, hint) = match endless {
-                true => ("Unlimited", "They only stop when they are done or need you. Uses more of your plan"),
+                true => ("Unlimited", "Until they are done or need you. Uses more of your plan"),
                 false => (after.as_str(), "They stop, and you decide if they go on"),
             };
             let c = Card { name, hint, on: Some(self.cfg.endless == endless), wide: 240.0, age: age - n as f32 * 0.09 };
