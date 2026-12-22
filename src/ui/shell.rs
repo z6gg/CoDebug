@@ -8,7 +8,7 @@ use egui_phosphor::regular as ic;
 
 use super::parts::{Look, btn, cut, icon_btn, mix, nav, say};
 use super::theme::{Pal, med, reg};
-use super::{App, Relay, Tab, history};
+use super::{App, Relay, Tab, history, intro};
 use crate::core::{Do, Phase};
 
 pub const side: f32 = 248.0;
@@ -129,6 +129,8 @@ impl App {
         self.link_word(&mut right, p);
         let end = right.min_rect().left() - 12.0;
 
+        // the logo of the intro comes by here first
+        ui.multiply_opacity(intro::span(self.entered(), 0.8, 1.0));
         let mut left = ui.new_child(UiBuilder::new().max_rect(r).layout(Layout::left_to_right(Align::Center)));
         left.add_space(16.0);
         left.allocate_exact_size(vec2(26.0, 20.0), Sense::hover());

@@ -28,7 +28,7 @@ pub struct Pal {
     pub bad_dim: Color32,
 }
 
-const fn hex(n: u32) -> Color32 {
+pub const fn hex(n: u32) -> Color32 {
     Color32::from_rgb((n >> 16) as u8, (n >> 8) as u8, n as u8)
 }
 

@@ -9,7 +9,7 @@ use eframe::egui::{
 };
 
 use super::parts::mix;
-use super::theme::{Pal, bold};
+use super::theme::{Pal, bold, hex};
 use super::{App, shell};
 
 /// When the two tiles meet, and when the name is written, in seconds.
@@ -84,15 +84,6 @@ pub fn soft(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// From your orange to your friend's blue, by way of the colours where they mix.
-fn ramp(f: f32) -> Color32 {
-    const stops: [(u8, u8, u8); 5] = [(250, 160, 88), (240, 112, 128), (164, 112, 240), (106, 146, 248), (84, 190, 232)];
-    let x = f.clamp(0.0, 1.0) * 4.0;
-    let i = (x as usize).min(3);
-    let c = |n: usize| Color32::from_rgb(stops[n].0, stops[n].1, stops[n].2);
-    mix(c(i), c(i + 1), x - i as f32)
-}
-
 /// On a dark page colours add up like light, on a light one they lie on top like ink.
 fn tint(c: Color32, k: f32, p: &Pal) -> Color32 {
     let k = k.clamp(0.0, 1.0);
@@ -104,13 +95,14 @@ fn tint(c: Color32, k: f32, p: &Pal) -> Color32 {
     }
 }
 
-fn blob(m: &mut Mesh, at: Pos2, size: Vec2, c: Color32, k: f32, p: &Pal) {
+fn blob(m: &mut Mesh, at: Pos2, size: Vec2, (c, edge): (Color32, Color32), k: f32, p: &Pal) {
     let (rings, seg) = (22, 64);
     let from = m.vertices.len() as u32;
     m.colored_vertex(at, tint(c, k, p));
     for i in 1..=rings {
         let f = i as f32 / rings as f32;
-        let a = tint(c, k * (1.0 - f * f).powi(2), p);
+        // the rim leans to another colour, or a dim orange is just brown
+        let a = tint(mix(c, edge, soft(f * 1.5)), k * (1.0 - f * f).powi(3), p);
         for j in 0..seg {
             let w = j as f32 / seg as f32 * TAU;
             m.colored_vertex(at + vec2(w.cos() * size.x, w.sin() * size.y) * f, a);
@@ -127,26 +119,23 @@ fn blob(m: &mut Mesh, at: Pos2, size: Vec2, c: Color32, k: f32, p: &Pal) {
     }
 }
 
-/// Slow lights behind everything. `come` brings them in from both sides.
+/// Two slow lights, yours from the lower left and your friend's from the upper right,
+/// and a third colour where they mix. `come` brings them in.
 fn lights(paint: &Painter, r: Rect, p: &Pal, time: f32, come: f32, k: f32) {
+    const all: [(f32, f32, f32, f32, u32, u32); 4] = [
+        (0.02, 1.02, 0.62, 0.62, 0xff8a3c, 0xd0266a),
+        (0.98, -0.02, 0.62, 0.62, 0x4a86ff, 0x4b2bd8),
+        (0.50, 1.16, 0.46, 0.40, 0xa03cf0, 0x5a28d0),
+        (1.04, 0.72, 0.34, 0.26, 0x22b8e8, 0x2458e0),
+    ];
     let (w, h) = (r.width(), r.height());
     let mut m = Mesh::default();
-    let away = (1.0 - soft(come)) * 0.3;
-    for (i, (x, y, hue, big)) in [
-        (0.06, 0.80, 0.0, 0.52),
-        (0.20, 0.20, 0.16, 0.42),
-        (0.46, 1.02, 0.45, 0.46),
-        (0.60, 0.04, 0.60, 0.40),
-        (0.86, 0.30, 0.78, 0.50),
-        (0.92, 0.92, 1.0, 0.44),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let a = time * (0.21 + i as f32 * 0.03) + i as f32 * 1.9;
-        let side = if x < 0.5 { -away } else { away };
-        let at = r.min + vec2((x + side + a.sin() * 0.05) * w, (y + (a * 1.3).cos() * 0.06) * h);
-        blob(&mut m, at, vec2(w * big, h * big * 1.4), ramp(hue), k * 0.30 * soft(come), p);
+    for (i, (x, y, big, lit, c, edge)) in all.into_iter().enumerate() {
+        let a = time * (0.24 + i as f32 * 0.05) + i as f32 * 1.9;
+        let away = (1.0 - glide(come)) * if x < 0.5 { -0.35 } else { 0.35 };
+        let at = r.min + vec2((x + away + a.sin() * 0.05) * w, (y + (a * 1.3).cos() * 0.05) * h);
+        let size = vec2(w * big, h * big * 1.35) * (1.0 + 0.06 * (a * 0.8).sin());
+        blob(&mut m, at, size, (hex(c), hex(edge)), k * lit * soft(come), p);
     }
     paint.add(Shape::mesh(m));
 }
