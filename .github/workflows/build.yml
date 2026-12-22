@@ -1,0 +1,51 @@
+name: build
+
+on:
+  push:
+    branches: [main, app]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      CARGO_TERM_COLOR: never
+      RUST_BACKTRACE: 1
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: cargo clippy --locked --all-targets
+      - run: cargo test --locked --no-fail-fast
+      - name: test through the public relay
+        run: cargo test --locked --test session -- --ignored
+      - run: cargo build --release --locked --bin code-debug --example duo
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: shots
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: code-debug
+          path: target/release/code-debug.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: duo
+          path: target/release/examples/duo.exe
+          retention-days: 3
+      - name: release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp target/release/code-debug.exe "CodeDebug.exe"
+          gh release create "$GITHUB_REF_NAME" CodeDebug.exe --title "Code Debug ${GITHUB_REF_NAME#v}" --notes "Download CodeDebug.exe and open it. Nothing else to install, the app sets up your agent for you."

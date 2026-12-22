@@ -1,0 +1,589 @@
+mod changes;
+mod code;
+mod files;
+mod history;
+mod home;
+mod parts;
+mod run;
+mod session;
+mod settings;
+mod text;
+mod theme;
+mod wire;
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
+
+use eframe::egui::{self, Align2, CursorIcon, Frame, Key, Modal, Panel, Sense, Ui, ViewportCommand, vec2};
+use egui_phosphor::regular as ic;
+
+use crate::agent::{Kind, Reply, Status, kinds};
+use crate::core::{Core, Do, Go, Mood, Phase, State};
+use crate::net::{self, Opts};
+use crate::proc::{self, Job, Wake};
+use crate::snap::{Change, Snap};
+use crate::store::{self, Cfg, Log};
+use parts::{Look, btn, btn_on, ease, say};
+use theme::{Pal, bold, med, reg};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Tab {
+    Session,
+    Files,
+    Changes,
+    Run,
+    History,
+    Settings,
+}
+
+const tabs: [(Tab, &str, &str); 6] = [
+    (Tab::Session, ic::CHAT_CIRCLE_DOTS, "Session"),
+    (Tab::Files, ic::FOLDER, "Files"),
+    (Tab::Changes, ic::GIT_DIFF, "Changes"),
+    (Tab::Run, ic::TERMINAL_WINDOW, "Run"),
+    (Tab::History, ic::CLOCK_COUNTER_CLOCKWISE, "History"),
+    (Tab::Settings, ic::GEAR_SIX, "Settings"),
+];
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Relay {
+    Checking,
+    Ok(u32),
+    Down,
+}
+
+pub struct App {
+    pub cfg: Cfg,
+    pub core: Core,
+    pub tab: Tab,
+    pub status: Arc<Mutex<[Status; 3]>>,
+    pub relay: Arc<Mutex<Relay>>,
+    pub ways: Vec<(&'static str, std::net::Ipv4Addr)>,
+    pub logs: Option<Vec<Log>>,
+    pub changes: Arc<Mutex<Vec<Change>>>,
+    pub run: Option<Job>,
+    pub code_in: String,
+    pub words: String,
+    pub cmd: String,
+    pub files: files::Files,
+    rt: tokio::runtime::Runtime,
+    wake: Wake,
+    to_friend: bool,
+    born: Vec<f64>,
+    pulses: Vec<(f64, bool)>,
+    sent: u32,
+    got: u32,
+    epoch: u32,
+    tab_at: f64,
+    asks: usize,
+    snap: Arc<Mutex<Option<(PathBuf, Snap)>>>,
+    snapping: Arc<AtomicBool>,
+    diffing: Arc<AtomicBool>,
+    diff_at: f64,
+    pick: usize,
+    armed: Option<(String, f64)>,
+    log_at: usize,
+    task: Option<(Kind, Job)>,
+    typed: String,
+    consent: Option<Kind>,
+    copied: f64,
+    asked_dir: Option<mpsc::Receiver<Option<PathBuf>>>,
+    toast: Option<(String, f64)>,
+    leaving: bool,
+    styled: Option<bool>,
+    saved: String,
+    probe: bool,
+}
+
+impl App {
+    /// `probe` is off in tests, so they never touch the real agents or settings.
+    pub fn new(ctx: &egui::Context, cfg: Cfg, probe: bool) -> Self {
+        theme::fonts(ctx);
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(3).enable_all().build().expect("runtime");
+        let c = ctx.clone();
+        let wake: Wake = Arc::new(move || c.request_repaint());
+        let core = Core::new(rt.handle(), wake.clone(), Opts::default(), probe);
+        let mut app = Self {
+            core,
+            tab: Tab::Session,
+            status: Arc::new(Mutex::new([Status::Checking, Status::Checking, Status::Checking])),
+            relay: Arc::new(Mutex::new(Relay::Checking)),
+            ways: vec![],
+            logs: None,
+            changes: Default::default(),
+            run: None,
+            code_in: String::new(),
+            words: String::new(),
+            cmd: cfg.cmds.first().cloned().unwrap_or_default(),
+            files: Default::default(),
+            rt,
+            wake,
+            to_friend: false,
+            born: vec![],
+            pulses: vec![],
+            sent: 0,
+            got: 0,
+            epoch: 0,
+            tab_at: -9.0,
+            asks: 0,
+            snap: Default::default(),
+            snapping: Default::default(),
+            diffing: Default::default(),
+            diff_at: 0.0,
+            pick: 0,
+            armed: None,
+            log_at: 0,
+            task: None,
+            typed: String::new(),
+            consent: None,
+            copied: -9.0,
+            asked_dir: None,
+            toast: None,
+            leaving: false,
+            styled: None,
+            saved: serde_json::to_string(&cfg).unwrap_or_default(),
+            cfg,
+            probe,
+        };
+        if probe {
+            app.check_agents();
+            app.check_net();
+        }
+        app
+    }
+
+    pub fn check_agents(&self) {
+        for (n, k) in kinds.into_iter().enumerate() {
+            let (st, wake) = (self.status.clone(), self.wake.clone());
+            st.lock().unwrap()[n] = Status::Checking;
+            self.rt.spawn(async move {
+                let s = k.status().await;
+                st.lock().unwrap()[n] = s;
+                wake();
+            });
+        }
+    }
+
+    pub fn check_net(&mut self) {
+        self.ways = net::ways();
+        let (r, wake) = (self.relay.clone(), self.wake.clone());
+        *r.lock().unwrap() = Relay::Checking;
+        self.rt.spawn(async move {
+            let got = net::probe().await;
+            *r.lock().unwrap() = got.map_or(Relay::Down, |d| Relay::Ok(d.as_millis() as u32));
+            wake();
+        });
+    }
+
+    fn pal(&self) -> Pal {
+        if self.cfg.light { theme::day } else { theme::night }
+    }
+
+    pub fn agent_status(&self, k: Kind) -> Status {
+        let n = kinds.iter().position(|x| *x == k).unwrap_or(0);
+        self.status.lock().unwrap()[n].clone()
+    }
+
+    fn folder(&self) -> Option<PathBuf> {
+        let d = Path::new(&self.cfg.dir);
+        (!self.cfg.dir.is_empty() && d.is_dir()).then(|| d.into())
+    }
+
+    fn live(&self) -> bool {
+        self.core.state.lock().unwrap().phase == Phase::Live
+    }
+
+    fn tell(&mut self, s: &str, now: f64) {
+        self.toast = Some((s.into(), now));
+    }
+
+    fn go(&self) -> Option<Go> {
+        let k = self.cfg.kind;
+        Some(Go {
+            kind: k,
+            exe: k.find()?,
+            dir: self.folder()?,
+            access: self.cfg.access,
+            model: self.cfg.models[k as usize].trim().into(),
+            name: self.cfg.name.trim().into(),
+            cap: self.cfg.cap,
+        })
+    }
+
+    fn choose_folder(&mut self) {
+        let (tx, rx) = mpsc::channel();
+        let (dir, wake) = (self.folder(), self.wake.clone());
+        // the system dialog blocks, so it gets its own thread
+        std::thread::spawn(move || {
+            let mut d = rfd::FileDialog::new().set_title("Choose the project folder");
+            if let Some(p) = dir {
+                d = d.set_directory(p);
+            }
+            let _ = tx.send(d.pick_folder());
+            wake();
+        });
+        self.asked_dir = Some(rx);
+    }
+
+    fn need_folder(&mut self, ui: &mut Ui, p: &Pal) {
+        ui.add_space(ui.available_height() * 0.32);
+        ui.vertical_centered(|ui| {
+            say(ui, "No project folder yet", bold(20.0), p.text);
+            say(ui, "Choose the folder of the app you are debugging.", reg(14.0), p.muted);
+            ui.add_space(8.0);
+            if btn(ui, p, Look::Main, ic::FOLDER, "Choose folder").clicked() {
+                self.choose_folder();
+            }
+        });
+    }
+
+    fn take_snap(&self, dir: PathBuf) {
+        if self.snapping.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (snap, busy, ch, wake) = (self.snap.clone(), self.snapping.clone(), self.changes.clone(), self.wake.clone());
+        self.rt.spawn_blocking(move || {
+            let s = Snap::take(&dir);
+            *snap.lock().unwrap() = Some((dir, s));
+            ch.lock().unwrap().clear();
+            busy.store(false, Ordering::SeqCst);
+            wake();
+        });
+    }
+
+    fn refresh_changes(&mut self, now: f64) {
+        if now - self.diff_at < 2.0 || self.diffing.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.diff_at = now;
+        let (snap, busy, ch, wake) = (self.snap.clone(), self.diffing.clone(), self.changes.clone(), self.wake.clone());
+        self.rt.spawn_blocking(move || {
+            if let Some((_, s)) = &*snap.lock().unwrap() {
+                *ch.lock().unwrap() = s.changes();
+            }
+            busy.store(false, Ordering::SeqCst);
+            wake();
+        });
+    }
+
+    fn tick(&mut self, ctx: &egui::Context, now: f64) {
+        if self.styled != Some(self.cfg.light) {
+            theme::style(ctx, &self.pal());
+            self.styled = Some(self.cfg.light);
+        }
+        if let Some(rx) = &self.asked_dir
+            && let Ok(d) = rx.try_recv()
+        {
+            if let Some(d) = d {
+                self.cfg.dir = d.to_string_lossy().into_owned();
+            }
+            self.asked_dir = None;
+        }
+        // the first look at a folder is the state "Changes" compares with
+        if self.probe
+            && let Some(d) = self.folder()
+        {
+            let have = self.snap.lock().is_ok_and(|s| s.as_ref().is_some_and(|s| s.0 == d));
+            if !have {
+                self.take_snap(d);
+            }
+        }
+        let shared = self.core.state.clone();
+        let st = shared.lock().unwrap();
+        while self.born.len() < st.items.len() {
+            self.born.push(now);
+        }
+        self.born.truncate(st.items.len());
+        if st.epoch != self.epoch {
+            self.epoch = st.epoch;
+            (self.sent, self.got) = (0, 0);
+            if self.probe
+                && let Some(d) = self.folder()
+            {
+                self.take_snap(d);
+            }
+        }
+        if st.sent > self.sent {
+            self.pulses.push((now, true));
+        }
+        if st.got > self.got {
+            self.pulses.push((now, false));
+        }
+        (self.sent, self.got) = (st.sent, st.got);
+        let wants = st.asks.len() + matches!(st.mood, Mood::NeedsYou | Mood::Limit | Mood::Failed) as usize;
+        if wants > self.asks && self.cfg.flash && ctx.input(|i| i.viewport().focused) == Some(false) {
+            ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+        }
+        self.asks = wants;
+        drop(st);
+
+        if self.probe {
+            let s = serde_json::to_string(&self.cfg).unwrap_or_default();
+            // wait for a pause in typing before writing to disk
+            if s != self.saved && !ctx.input(|i| i.pointer.any_down() || !i.keys_down.is_empty()) {
+                store::save(&self.cfg);
+                self.saved = s;
+            }
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && !self.leaving && self.files.dirty() > 0 {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.leaving = true;
+        }
+    }
+
+    fn rail(&mut self, ui: &mut Ui, p: &Pal, now: f64) {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        for (tab, icon, name) in tabs {
+            let on = self.tab == tab;
+            let (r, res) = ui.allocate_exact_size(vec2(60.0, 56.0), Sense::click());
+            res.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::Tab, true, on, name));
+            let hot = ui.ctx().animate_bool_with_time(res.id, on || res.hovered(), 0.12);
+            let sel = ui.ctx().animate_bool_with_time(res.id.with("on"), on, 0.16);
+            let fill = p.raised.gamma_multiply(sel.max(hot * 0.55));
+            ui.painter().rect_filled(r, 10, fill);
+            if res.has_focus() {
+                ui.painter().rect_stroke(r, 10, egui::Stroke::new(2.0, p.friend), egui::StrokeKind::Inside);
+            }
+            let ink = parts::mix(p.muted, p.text, hot);
+            ui.painter().text(r.center() - vec2(0.0, 9.0), Align2::CENTER_CENTER, icon, reg(21.0), ink);
+            let font = if on { med(11.0) } else { reg(11.0) };
+            ui.painter().text(r.center() + vec2(0.0, 14.0), Align2::CENTER_CENTER, name, font, ink);
+            if tab == Tab::Session && self.asks > 0 && !on {
+                ui.painter().circle_filled(r.right_top() + vec2(-14.0, 12.0), 5.0, p.you);
+            }
+            if res.on_hover_cursor(CursorIcon::PointingHand).clicked() && !on {
+                self.tab = tab;
+                self.tab_at = now;
+                if tab == Tab::History {
+                    self.logs = None;
+                }
+            }
+        }
+    }
+
+    pub fn install(&mut self, k: Kind) {
+        let c = proc::powershell(k.install().0);
+        self.typed.clear();
+        self.task = Some((k, proc::job(self.rt.handle(), &format!("Installing {}", k.name()), c, self.wake.clone())));
+    }
+
+    pub fn sign_in(&mut self, k: Kind) {
+        if let Some(c) = k.sign_in() {
+            self.typed.clear();
+            self.task = Some((k, proc::job(self.rt.handle(), &format!("Signing in to {}", k.name()), c, self.wake.clone())));
+        }
+    }
+
+    fn popups(&mut self, ctx: &egui::Context, p: &Pal, now: f64) {
+        let frame = Frame::new().fill(p.panel).stroke(egui::Stroke::new(1.0, p.line)).corner_radius(14).inner_margin(24);
+        if let Some(k) = self.consent {
+            let (mut yes, mut no) = (false, false);
+            let m = Modal::new(egui::Id::new("consent")).frame(frame).show(ctx, |ui| {
+                ui.set_width(420.0);
+                say(ui, &format!("Install {}?", k.name()), bold(20.0), p.text);
+                say(
+                    ui,
+                    &format!("This downloads {} from the official {} installer.", k.install().1, k.name()),
+                    reg(14.0),
+                    p.muted,
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    yes = btn(ui, p, Look::Main, ic::DOWNLOAD_SIMPLE, "Download and install").clicked();
+                    no = btn(ui, p, Look::Quiet, "", "Not now").clicked();
+                });
+            });
+            if yes {
+                self.install(k);
+            }
+            if yes || no || m.should_close() {
+                self.consent = None;
+            }
+        }
+        if let Some((k, job)) = &self.task {
+            let k = *k;
+            let (over, lines) = (job.over(), job.out.lock().unwrap().text());
+            // sign in pages are printed as a link in case the browser did not open
+            let link = lines.split_whitespace().find(|w| w.starts_with("https://")).map(str::to_owned);
+            let mut close = false;
+            Modal::new(egui::Id::new("task-box")).frame(frame).show(ctx, |ui| {
+                ui.set_width(560.0);
+                ui.horizontal(|ui| {
+                    if over.is_none() {
+                        let (r, _) = ui.allocate_exact_size(vec2(22.0, 26.0), Sense::hover());
+                        parts::spinner(ui, r.center(), 8.0, p.you, self.cfg.still);
+                    }
+                    say(ui, &job.title, bold(20.0), p.text);
+                });
+                let hint = match over {
+                    None if job.title.starts_with("Sign") => "Finish in the browser window that opened. This closes by itself.",
+                    None => "This can take a few minutes on a slow line.",
+                    Some(0) => "Done.",
+                    Some(_) => "That did not work. The details are below.",
+                };
+                say(ui, hint, reg(14.0), p.muted);
+                Frame::new().fill(p.bg).corner_radius(8).inner_margin(12).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    egui::ScrollArea::vertical().max_height(220.0).stick_to_bottom(true).show(ui, |ui| {
+                        say(ui, if lines.is_empty() { "Starting" } else { &lines }, theme::mono(12.5), p.muted);
+                    });
+                });
+                if over.is_none() && job.title.starts_with("Sign") {
+                    let r = parts::field(
+                        ui,
+                        p,
+                        "task-in",
+                        &mut self.typed,
+                        "If it asks for a code, paste it here and press Enter",
+                        560.0,
+                    );
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.typed.is_empty() {
+                        job.type_line(self.typed.trim());
+                        self.typed.clear();
+                    }
+                }
+                ui.horizontal(|ui| {
+                    if let Some(l) = link.filter(|_| over.is_none())
+                        && btn(ui, p, Look::Plain, ic::SIGN_IN, "Open the page again").clicked()
+                    {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(l));
+                    }
+                    close = btn(
+                        ui,
+                        p,
+                        if over.is_some() { Look::Main } else { Look::Quiet },
+                        "",
+                        if over.is_some() { "Close" } else { "Cancel" },
+                    )
+                    .clicked();
+                });
+            });
+            if close && over.is_none() {
+                job.stop();
+            }
+            if close || over == Some(0) {
+                self.task = None;
+                self.cfg.kind = k;
+                self.check_agents();
+            }
+        }
+        if self.leaving {
+            let n = self.files.dirty();
+            let (mut save, mut drop_, mut stay) = (false, false, false);
+            Modal::new(egui::Id::new("leave")).frame(frame).show(ctx, |ui| {
+                ui.set_width(400.0);
+                say(ui, "Save before closing?", bold(20.0), p.text);
+                say(ui, &format!("{n} {} unsaved changes.", if n == 1 { "file has" } else { "files have" }), reg(14.0), p.muted);
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    save = btn(ui, p, Look::Main, ic::FLOPPY_DISK, "Save and close").clicked();
+                    drop_ = btn(ui, p, Look::Bad, "", "Discard").clicked();
+                    stay = btn(ui, p, Look::Quiet, "", "Stay").clicked();
+                });
+            });
+            if save {
+                self.files.save_all();
+            }
+            if save || drop_ {
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            if stay {
+                self.leaving = false;
+            }
+        }
+        if let Some((s, at)) = &self.toast {
+            let age = (now - at) as f32;
+            if age > 2.6 {
+                self.toast = None;
+            } else {
+                let t = ease(age / 0.2) * (1.0 - ease((age - 2.3) / 0.3));
+                egui::Area::new(egui::Id::new("toast"))
+                    .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -30.0 + 14.0 * (1.0 - t)))
+                    .interactable(false)
+                    .show(ctx, |ui| {
+                        ui.set_opacity(t);
+                        Frame::new().fill(p.text).corner_radius(9).inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
+                            ui.label(egui::RichText::new(s).font(med(14.0)).color(p.bg));
+                        });
+                    });
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    fn ready_text(&self) -> String {
+        let k = self.cfg.kind;
+        match self.agent_status(k) {
+            Status::Checking => format!("Checking {}", k.name()),
+            Status::Ready => format!("{} is ready", k.name()),
+            Status::SignIn => format!("{} needs a sign in", k.name()),
+            Status::Missing => format!("{} is not installed", k.name()),
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let now = ui.input(|i| i.time);
+        self.tick(&ctx, now);
+        let p = self.pal();
+        let still = self.cfg.still;
+        Panel::left("rail")
+            .exact_size(76.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(Frame::new().fill(p.panel).inner_margin(egui::Margin::symmetric(8, 12)))
+            .show(ui, |ui| self.rail(ui, &p, now));
+        Panel::top("wire")
+            .exact_size(84.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(Frame::new().fill(p.panel).inner_margin(egui::Margin::symmetric(24, 0)))
+            .show(ui, |ui| {
+                let ready = self.ready_text();
+                let shared = self.core.state.clone();
+                let st = shared.lock().unwrap();
+                wire::show(ui, &p, &st, &ready, &mut self.pulses, still);
+            });
+        egui::CentralPanel::no_frame().frame(Frame::new().fill(p.bg)).show(ui, |ui| {
+            let t = if still { 1.0 } else { ease((now - self.tab_at) as f32 / 0.22) };
+            if t < 1.0 {
+                ui.set_opacity(t);
+                ui.add_space(10.0 * (1.0 - t));
+                ctx.request_repaint();
+            }
+            match self.tab {
+                Tab::Session => {
+                    let phase = self.core.state.lock().unwrap().phase.clone();
+                    match phase {
+                        Phase::Idle => self.home_page(ui, &p),
+                        Phase::Opening | Phase::Joining => self.wait_page(ui, &p, &phase, now),
+                        Phase::Inviting { .. } => self.wait_page(ui, &p, &phase, now),
+                        Phase::Live | Phase::Ended => self.session_page(ui, &p, now),
+                    }
+                }
+                Tab::Files => self.files_page(ui, &p, now),
+                Tab::Changes => self.changes_page(ui, &p, now),
+                Tab::Run => self.run_page(ui, &p, now),
+                Tab::History => self.history_page(ui, &p, now),
+                Tab::Settings => self.settings_page(ui, &p),
+            }
+        });
+        self.popups(&ctx, &p, now);
+    }
+
+    fn on_exit(&mut self) {
+        if let Some(j) = &self.run {
+            j.stop();
+        }
+        if let Some((_, j)) = &self.task {
+            j.stop();
+        }
+        self.core.act(Do::End);
+        // long enough to say goodbye to the friend and stop the agent
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}

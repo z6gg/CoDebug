@@ -1,0 +1,869 @@
+//! Runs Claude, Codex or Antigravity as a child process and turns their three
+//! different protocols into one set of events.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+use crate::proc;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum Kind {
+    #[default]
+    Claude,
+    Codex,
+    Antigravity,
+}
+
+pub const kinds: [Kind; 3] = [Kind::Claude, Kind::Codex, Kind::Antigravity];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum Access {
+    Read,
+    #[default]
+    Ask,
+    Edit,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Status {
+    Checking,
+    Missing,
+    SignIn,
+    Ready,
+}
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Claude => "Claude",
+            Kind::Codex => "Codex",
+            Kind::Antigravity => "Antigravity",
+        }
+    }
+
+    fn bin(self) -> &'static str {
+        match self {
+            Kind::Claude => "claude",
+            Kind::Codex => "codex",
+            Kind::Antigravity => "agy",
+        }
+    }
+
+    pub fn find(self) -> Option<PathBuf> {
+        proc::find(self.bin())
+    }
+
+    /// The vendor's own installer, and roughly how much it downloads.
+    pub fn install(self) -> (&'static str, &'static str) {
+        match self {
+            Kind::Claude => ("irm https://claude.ai/install.ps1 | iex", "about 330 MB"),
+            Kind::Codex => ("$env:CODEX_NON_INTERACTIVE='1'; irm https://chatgpt.com/codex/install.ps1 | iex", "about 170 MB"),
+            Kind::Antigravity => ("irm https://antigravity.google/cli/install.ps1 | iex", "about 330 MB"),
+        }
+    }
+
+    pub fn sign_in(self) -> Option<Command> {
+        let mut c = Command::new(self.find()?);
+        match self {
+            Kind::Claude => c.args(["auth", "login"]),
+            _ => c.arg("login"),
+        };
+        Some(c)
+    }
+
+    pub async fn status(self) -> Status {
+        let Some(exe) = self.find() else { return Status::Missing };
+        let mut c = Command::new(exe);
+        match self {
+            Kind::Claude => c.args(["auth", "status"]),
+            Kind::Codex => c.args(["login", "status"]),
+            Kind::Antigravity => c.args(["login", "--status"]),
+        };
+        proc::hide(&mut c);
+        c.stdin(Stdio::null()).kill_on_drop(true);
+        match tokio::time::timeout(Duration::from_secs(30), c.output()).await {
+            Ok(Ok(o)) if self == Kind::Claude => {
+                let v: Value = serde_json::from_slice(&o.stdout).unwrap_or_default();
+                if v["loggedIn"] == true { Status::Ready } else { Status::SignIn }
+            }
+            Ok(Ok(o)) if o.status.success() => Status::Ready,
+            _ => Status::SignIn,
+        }
+    }
+
+    fn command(self, exe: &Path, model: &str) -> Command {
+        let mut c = Command::new(exe);
+        match self {
+            Kind::Claude => {
+                c.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json"]);
+                c.args(["--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"]);
+                c.args(["--disallowedTools", "AskUserQuestion,EnterPlanMode,ExitPlanMode"]);
+                c.args(["--permission-mode", "default"]);
+                if !model.is_empty() {
+                    c.args(["--model", model]);
+                }
+            }
+            Kind::Codex => {
+                if !model.is_empty() {
+                    c.arg("-c").arg(format!("model=\"{model}\""));
+                }
+                c.arg("app-server");
+            }
+            Kind::Antigravity => {
+                c.arg("acp");
+                if !model.is_empty() {
+                    c.args(["--model", model]);
+                }
+            }
+        }
+        c
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum What {
+    Edit,
+    Run,
+    Other,
+}
+
+#[derive(Clone, Debug)]
+pub struct Ask {
+    pub id: String,
+    pub what: What,
+    pub title: String,
+    pub detail: String,
+    /// the edit stays inside the project folder
+    pub inside: bool,
+    /// the agent can remember a yes for the rest of the session
+    pub keep: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Reply {
+    Once,
+    Session,
+    Deny,
+}
+
+#[derive(Clone, Debug)]
+pub enum Ev {
+    /// a new message begins, forget the half written one
+    Fresh,
+    Delta(String),
+    Step {
+        id: String,
+        what: String,
+        detail: String,
+    },
+    StepEnd {
+        id: String,
+        ok: bool,
+    },
+    Ask(Ask),
+    Unask(String),
+    Done(String),
+    Stopped,
+    Failed(String),
+    Exit(String),
+}
+
+pub enum Cmd {
+    Prompt(String),
+    Answer(String, Reply),
+    Stop,
+}
+
+pub struct Agent {
+    tx: UnboundedSender<Cmd>,
+}
+
+impl Agent {
+    /// Dropping the Agent ends the process.
+    pub fn start(kind: Kind, exe: &Path, dir: &Path, model: &str, ev: UnboundedSender<Ev>) -> Result<Self, String> {
+        let mut c = kind.command(exe, model);
+        c.current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        // a session started from inside another agent must not inherit its markers
+        c.env_remove("CLAUDECODE").env_remove("CLAUDE_CODE_ENTRYPOINT");
+        proc::hide(&mut c);
+        let kid = c.spawn().map_err(|e| format!("Could not start {}: {e}", kind.name()))?;
+        let (tx, rx) = unbounded_channel();
+        let dir = dir.to_string_lossy().into_owned();
+        let drv: Box<dyn Driver> = match kind {
+            Kind::Claude => Box::new(Claude::new(dir)),
+            Kind::Codex => Box::new(Codex::new(dir)),
+            Kind::Antigravity => Box::new(Acp::new(dir)),
+        };
+        tokio::spawn(run(kid, drv, rx, ev));
+        Ok(Self { tx })
+    }
+
+    pub fn send(&self, c: Cmd) {
+        let _ = self.tx.send(c);
+    }
+}
+
+async fn run(mut kid: tokio::process::Child, mut drv: Box<dyn Driver>, mut rx: UnboundedReceiver<Cmd>, ev: UnboundedSender<Ev>) {
+    let pid = kid.id();
+    let mut stdin = kid.stdin.take().unwrap();
+    let mut lines = BufReader::new(kid.stdout.take().unwrap()).lines();
+    let mut errs = BufReader::new(kid.stderr.take().unwrap()).lines();
+    let tail = tokio::spawn(async move {
+        let mut t = VecDeque::new();
+        while let Ok(Some(l)) = errs.next_line().await {
+            t.push_back(proc::plain(&l));
+            if t.len() > 8 {
+                t.pop_front();
+            }
+        }
+        t.into_iter().collect::<Vec<_>>().join("\n")
+    });
+    let mut o = Turn::default();
+    drv.open(&mut o);
+    loop {
+        for v in o.send.drain(..) {
+            let _ = stdin.write_all(format!("{v}\n").as_bytes()).await;
+        }
+        let _ = stdin.flush().await;
+        for e in o.ev.drain(..) {
+            let _ = ev.send(e);
+        }
+        tokio::select! {
+            l = lines.next_line() => match l {
+                Ok(Some(l)) => if let Ok(v) = serde_json::from_str::<Value>(&l) {
+                    drv.line(&v, &mut o);
+                },
+                _ => break,
+            },
+            c = rx.recv() => match c {
+                Some(Cmd::Prompt(t)) => drv.prompt(&t, &mut o),
+                Some(Cmd::Answer(id, r)) => drv.answer(&id, r, &mut o),
+                Some(Cmd::Stop) => drv.stop(&mut o),
+                None => return proc::kill_tree(pid),
+            },
+        }
+    }
+    proc::kill_tree(pid);
+    let t = tokio::time::timeout(Duration::from_secs(2), tail).await;
+    let _ = ev.send(Ev::Exit(t.ok().and_then(|r| r.ok()).unwrap_or_default()));
+}
+
+/// What a driver wants written to the agent and told to the app.
+#[derive(Default)]
+struct Turn {
+    send: Vec<Value>,
+    ev: Vec<Ev>,
+}
+
+trait Driver: Send {
+    fn open(&mut self, o: &mut Turn);
+    fn prompt(&mut self, text: &str, o: &mut Turn);
+    fn answer(&mut self, id: &str, r: Reply, o: &mut Turn);
+    fn stop(&mut self, o: &mut Turn);
+    fn line(&mut self, v: &Value, o: &mut Turn);
+}
+
+fn txt(v: &Value) -> String {
+    v.as_str().unwrap_or_default().to_owned()
+}
+
+/// Shortens paths in the project folder to their relative form.
+fn rel(dir: &str, p: &str) -> String {
+    let (d, q) = (dir.replace('\\', "/"), p.replace('\\', "/"));
+    let n = d.trim_end_matches('/').len();
+    if q.len() > n && q.is_char_boundary(n) && q[..n].eq_ignore_ascii_case(d.trim_end_matches('/')) && q[n..].starts_with('/') {
+        return q[n + 1..].to_owned();
+    }
+    q
+}
+
+fn inside(dir: &str, p: &str) -> bool {
+    let r = rel(dir, p);
+    let abs = r.starts_with('/') || r.get(1..2) == Some(":");
+    // .git and agent settings can run code, so those always need a yes
+    let risky = r.split('/').any(|s| {
+        s == ".." || matches!(s.to_ascii_lowercase().as_str(), ".git" | ".claude" | ".codex" | ".agents" | ".gemini" | ".vscode")
+    });
+    !p.is_empty() && !abs && !risky
+}
+
+fn head(s: &str, sign: &str) -> String {
+    let mut out: String = s.lines().take(14).map(|l| format!("{sign} {l}\n")).collect();
+    if s.lines().count() > 14 {
+        out += "...\n";
+    }
+    out
+}
+
+// ---- Claude Code: stream-json with the permission prompts sent to us ----
+
+struct Claude {
+    dir: String,
+    asks: HashMap<String, Value>,
+    stopping: bool,
+    n: u32,
+}
+
+impl Claude {
+    fn new(dir: String) -> Self {
+        Self { dir, asks: HashMap::new(), stopping: false, n: 0 }
+    }
+
+    fn describe(&self, tool: &str, i: &Value) -> (What, String, String) {
+        let path = rel(&self.dir, i["file_path"].as_str().or(i["notebook_path"].as_str()).unwrap_or_default());
+        match tool {
+            "Read" => (What::Other, "Read a file".into(), path),
+            "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => (What::Edit, "Edit a file".into(), path),
+            "Bash" | "PowerShell" => (What::Run, "Run a command".into(), txt(&i["command"])),
+            "Grep" | "Glob" => (What::Other, "Search the project".into(), txt(&i["pattern"])),
+            "WebFetch" => (What::Other, "Open a web page".into(), txt(&i["url"])),
+            "WebSearch" => (What::Other, "Search the web".into(), txt(&i["query"])),
+            t => (What::Other, format!("Use {t}"), String::new()),
+        }
+    }
+}
+
+impl Driver for Claude {
+    fn open(&mut self, o: &mut Turn) {
+        o.send
+            .push(json!({"type": "control_request", "request_id": "open", "request": {"subtype": "initialize", "hooks": null}}));
+    }
+
+    fn prompt(&mut self, text: &str, o: &mut Turn) {
+        self.stopping = false;
+        o.send.push(json!({"type": "user", "message": {"role": "user", "content": text}}));
+    }
+
+    fn answer(&mut self, id: &str, r: Reply, o: &mut Turn) {
+        let Some(q) = self.asks.remove(id) else { return };
+        let mut res = json!({"behavior": "allow", "updatedInput": q["input"]});
+        match r {
+            Reply::Once => {}
+            Reply::Session => {
+                let mut s = q["permission_suggestions"].clone();
+                for x in s.as_array_mut().into_iter().flatten() {
+                    x["destination"] = json!("session");
+                }
+                res["updatedPermissions"] = s;
+            }
+            Reply::Deny => {
+                res = json!({"behavior": "deny", "message": "The user said no to this. Find another way or ask them."})
+            }
+        }
+        o.send.push(json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response": res}}));
+    }
+
+    fn stop(&mut self, o: &mut Turn) {
+        self.stopping = true;
+        self.asks.clear();
+        self.n += 1;
+        o.send.push(
+            json!({"type": "control_request", "request_id": format!("stop{}", self.n), "request": {"subtype": "interrupt"}}),
+        );
+    }
+
+    fn line(&mut self, v: &Value, o: &mut Turn) {
+        let sub = !v["parent_tool_use_id"].is_null();
+        match v["type"].as_str().unwrap_or_default() {
+            "stream_event" if !sub => match v["event"]["type"].as_str() {
+                Some("message_start") => o.ev.push(Ev::Fresh),
+                Some("content_block_delta") => {
+                    if let Some(t) = v["event"]["delta"]["text"].as_str() {
+                        o.ev.push(Ev::Delta(t.into()));
+                    }
+                }
+                _ => {}
+            },
+            "assistant" if !sub => {
+                for b in v["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_use") {
+                    let (_, what, detail) = self.describe(b["name"].as_str().unwrap_or_default(), &b["input"]);
+                    o.ev.push(Ev::Step { id: txt(&b["id"]), what, detail });
+                }
+            }
+            "user" if !sub => {
+                for b in v["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_result") {
+                    o.ev.push(Ev::StepEnd { id: txt(&b["tool_use_id"]), ok: b["is_error"] != true });
+                }
+            }
+            "control_request" if v["request"]["subtype"] == "can_use_tool" => {
+                let (id, q) = (txt(&v["request_id"]), &v["request"]);
+                let i = &q["input"];
+                let (what, title, mut detail) = self.describe(q["tool_name"].as_str().unwrap_or_default(), i);
+                let path = i["file_path"].as_str().or(i["notebook_path"].as_str()).unwrap_or_default();
+                if what == What::Edit {
+                    detail += "\n";
+                    detail += &head(i["old_string"].as_str().unwrap_or_default(), "-");
+                    detail += &head(i["new_string"].as_str().or(i["content"].as_str()).unwrap_or_default(), "+");
+                } else if detail.is_empty() {
+                    detail = i.to_string();
+                }
+                let keep = q["permission_suggestions"].as_array().is_some_and(|a| !a.is_empty());
+                o.ev.push(Ev::Ask(Ask { id: id.clone(), what, title, detail, inside: inside(&self.dir, path), keep }));
+                self.asks.insert(id, q.clone());
+            }
+            "control_request" => o.send.push(json!({"type": "control_response", "response":
+                {"subtype": "error", "request_id": v["request_id"], "error": "not supported"}})),
+            "control_cancel_request" => {
+                let id = txt(&v["request_id"]);
+                self.asks.remove(&id);
+                o.ev.push(Ev::Unask(id));
+            }
+            "result" => {
+                let t = txt(&v["result"]);
+                o.ev.push(if std::mem::take(&mut self.stopping) {
+                    Ev::Stopped
+                } else if v["is_error"] == true || v["subtype"] != "success" {
+                    Ev::Failed(if t.is_empty() { txt(&v["subtype"]) } else { t })
+                } else {
+                    Ev::Done(t)
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
+// ---- Codex: app-server, json-rpc without the version field ----
+
+struct Codex {
+    dir: String,
+    thread: String,
+    turn: String,
+    wait: Vec<String>,
+    asks: HashMap<String, Value>,
+    // file edits are described when they start, not when they ask
+    edits: HashMap<String, (Vec<String>, String)>,
+    last: String,
+    n: u64,
+}
+
+impl Codex {
+    fn new(dir: String) -> Self {
+        Self {
+            dir,
+            thread: String::new(),
+            turn: String::new(),
+            wait: vec![],
+            asks: HashMap::new(),
+            edits: HashMap::new(),
+            last: String::new(),
+            n: 2,
+        }
+    }
+
+    fn call(&mut self, method: &str, params: Value, o: &mut Turn) {
+        self.n += 1;
+        o.send.push(json!({"id": self.n, "method": method, "params": params}));
+    }
+
+    fn command(v: &Value) -> String {
+        // the raw command is wrapped in a powershell call, the action has it clean
+        match v["commandActions"].as_array().map(|a| a.as_slice()) {
+            Some([a]) if a["command"].is_string() => txt(&a["command"]),
+            _ => txt(&v["command"]),
+        }
+    }
+
+    fn step(&mut self, i: &Value) -> Option<(String, String)> {
+        Some(match i["type"].as_str()? {
+            "commandExecution" => ("Run a command".into(), Self::command(i)),
+            "fileChange" => {
+                let c = i["changes"].as_array().cloned().unwrap_or_default();
+                let paths: Vec<String> = c.iter().map(|c| txt(&c["path"])).collect();
+                let short: Vec<String> = paths.iter().map(|p| rel(&self.dir, p)).collect();
+                let diff: String = c
+                    .iter()
+                    .map(|c| {
+                        format!(
+                            "{}\n{}\n",
+                            rel(&self.dir, c["path"].as_str().unwrap_or_default()),
+                            txt(&c["diff"]).lines().take(28).collect::<Vec<_>>().join("\n")
+                        )
+                    })
+                    .collect();
+                self.edits.insert(txt(&i["id"]), (paths, diff));
+                ("Edit a file".into(), short.join(", "))
+            }
+            "mcpToolCall" | "dynamicToolCall" => (format!("Use {}", txt(&i["tool"])), String::new()),
+            "webSearch" => ("Search the web".into(), txt(&i["query"])),
+            _ => return None,
+        })
+    }
+}
+
+impl Driver for Codex {
+    fn open(&mut self, o: &mut Turn) {
+        o.send.push(json!({"id": 1, "method": "initialize", "params":
+            {"clientInfo": {"name": "code_debug", "title": "Code Debug", "version": env!("CARGO_PKG_VERSION")}}}));
+    }
+
+    fn prompt(&mut self, text: &str, o: &mut Turn) {
+        if self.thread.is_empty() {
+            return self.wait.push(text.into());
+        }
+        self.last.clear();
+        let p = json!({"threadId": self.thread, "input": [{"type": "text", "text": text}]});
+        self.call("turn/start", p, o);
+    }
+
+    fn answer(&mut self, id: &str, r: Reply, o: &mut Turn) {
+        let Some(raw) = self.asks.remove(id) else { return };
+        let d = match r {
+            Reply::Once => "accept",
+            Reply::Session => "acceptForSession",
+            Reply::Deny => "decline",
+        };
+        o.send.push(json!({"id": raw, "result": {"decision": d}}));
+    }
+
+    fn stop(&mut self, o: &mut Turn) {
+        for (_, raw) in self.asks.drain() {
+            o.send.push(json!({"id": raw, "result": {"decision": "cancel"}}));
+        }
+        if self.turn.is_empty() {
+            self.wait.clear();
+            return o.ev.push(Ev::Stopped);
+        }
+        let p = json!({"threadId": self.thread, "turnId": self.turn});
+        self.call("turn/interrupt", p, o);
+    }
+
+    fn line(&mut self, v: &Value, o: &mut Turn) {
+        let p = &v["params"];
+        let Some(m) = v["method"].as_str() else {
+            if let Some(e) = v["error"]["message"].as_str() {
+                return o.ev.push(Ev::Failed(e.into()));
+            }
+            if v["id"] == 1 {
+                o.send.push(json!({"method": "initialized"}));
+                o.send.push(json!({"id": 2, "method": "thread/start", "params":
+                    {"cwd": self.dir, "approvalPolicy": "untrusted", "sandbox": "workspace-write"}}));
+            } else if v["id"] == 2 {
+                self.thread = txt(&v["result"]["thread"]["id"]);
+                for t in std::mem::take(&mut self.wait) {
+                    self.prompt(&t, o);
+                }
+            }
+            return;
+        };
+        if !v["id"].is_null() {
+            return self.request(m, v, o);
+        }
+        let i = &p["item"];
+        match m {
+            "turn/started" => self.turn = txt(&p["turn"]["id"]),
+            "item/started" if i["type"] == "agentMessage" => o.ev.push(Ev::Fresh),
+            "item/agentMessage/delta" => o.ev.push(Ev::Delta(txt(&p["delta"]))),
+            "item/started" => {
+                if let Some((what, detail)) = self.step(i) {
+                    o.ev.push(Ev::Step { id: txt(&i["id"]), what, detail });
+                }
+            }
+            "item/completed" if i["type"] == "agentMessage" => self.last = txt(&i["text"]),
+            "item/completed" => {
+                o.ev.push(Ev::StepEnd { id: txt(&i["id"]), ok: !matches!(i["status"].as_str(), Some("failed" | "declined")) })
+            }
+            "serverRequest/resolved" => {
+                let id = p["requestId"].to_string();
+                if self.asks.remove(&id).is_some() {
+                    o.ev.push(Ev::Unask(id));
+                }
+            }
+            "turn/completed" => {
+                self.turn.clear();
+                let t = &p["turn"];
+                o.ev.push(match t["status"].as_str() {
+                    Some("completed") => Ev::Done(std::mem::take(&mut self.last)),
+                    Some("interrupted") => Ev::Stopped,
+                    _ => Ev::Failed(t["error"]["message"].as_str().unwrap_or("Codex could not finish the turn").into()),
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Codex {
+    fn request(&mut self, m: &str, v: &Value, o: &mut Turn) {
+        let (p, id) = (&v["params"], v["id"].to_string());
+        let ask = match m {
+            "item/commandExecution/requestApproval" => Ask {
+                id: id.clone(),
+                what: What::Run,
+                title: "Run a command".into(),
+                detail: Self::command(p),
+                inside: false,
+                keep: true,
+            },
+            "item/fileChange/requestApproval" => {
+                let (paths, diff) = self.edits.get(p["itemId"].as_str().unwrap_or_default()).cloned().unwrap_or_default();
+                Ask {
+                    id: id.clone(),
+                    what: What::Edit,
+                    title: "Edit a file".into(),
+                    detail: diff,
+                    inside: p["grantRoot"].is_null() && !paths.is_empty() && paths.iter().all(|x| inside(&self.dir, x)),
+                    keep: true,
+                }
+            }
+            // things we never grant, answered so the turn does not hang
+            "item/permissions/requestApproval" => {
+                return o.send.push(json!({"id": v["id"], "result": {"permissions": {}, "scope": "turn"}}));
+            }
+            "mcpServer/elicitation/request" => {
+                return o.send.push(json!({"id": v["id"], "result": {"action": "decline", "content": null}}));
+            }
+            "item/tool/requestUserInput" => return o.send.push(json!({"id": v["id"], "result": {"answers": {}}})),
+            _ => return o.send.push(json!({"id": v["id"], "error": {"code": -32601, "message": "not supported"}})),
+        };
+        self.asks.insert(id, v["id"].clone());
+        o.ev.push(Ev::Ask(ask));
+    }
+}
+
+// ---- Antigravity: the Agent Client Protocol ----
+
+struct Acp {
+    dir: String,
+    session: String,
+    wait: Vec<String>,
+    asks: HashMap<String, (Value, Value, String)>,
+    always: HashSet<String>,
+    text: String,
+    turn: u64,
+    n: u64,
+}
+
+impl Acp {
+    fn new(dir: String) -> Self {
+        Self {
+            dir,
+            session: String::new(),
+            wait: vec![],
+            asks: HashMap::new(),
+            always: HashSet::new(),
+            text: String::new(),
+            turn: 0,
+            n: 2,
+        }
+    }
+
+    fn call(&mut self, method: &str, params: Value, o: &mut Turn) -> u64 {
+        self.n += 1;
+        o.send.push(json!({"jsonrpc": "2.0", "id": self.n, "method": method, "params": params}));
+        self.n
+    }
+
+    fn describe(&self, t: &Value) -> (What, String, String) {
+        let raw = &t["rawInput"];
+        let cmd = raw["command"].as_str().or(raw["CommandLine"].as_str());
+        let title = txt(&t["title"]);
+        match t["kind"].as_str().unwrap_or_default() {
+            "edit" | "delete" | "move" => {
+                let mut d: Vec<String> = t["locations"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|l| rel(&self.dir, l["path"].as_str().unwrap_or_default()))
+                    .collect();
+                for c in t["content"].as_array().into_iter().flatten().filter(|c| c["type"] == "diff") {
+                    d.push(
+                        head(c["oldText"].as_str().unwrap_or_default(), "-")
+                            + &head(c["newText"].as_str().unwrap_or_default(), "+"),
+                    );
+                }
+                (What::Edit, "Edit a file".into(), if d.is_empty() { title } else { d.join("\n") })
+            }
+            "execute" => (What::Run, "Run a command".into(), cmd.map_or(title, |c| c.into())),
+            "read" => (What::Other, "Read a file".into(), title),
+            "search" => (What::Other, "Search the project".into(), title),
+            "fetch" => (What::Other, "Open a web page".into(), title),
+            _ if title.is_empty() => (What::Other, "Use a tool".into(), raw.to_string()),
+            _ => (What::Other, title, if raw.is_null() { String::new() } else { raw.to_string() }),
+        }
+    }
+
+    fn pick(opts: &Value, want: &str) -> Value {
+        let a = opts.as_array().into_iter().flatten();
+        match a.clone().find(|x| x["kind"] == want) {
+            Some(x) => json!({"outcome": {"outcome": "selected", "optionId": x["optionId"]}}),
+            None => json!({"outcome": {"outcome": "cancelled"}}),
+        }
+    }
+}
+
+impl Driver for Acp {
+    fn open(&mut self, o: &mut Turn) {
+        o.send.push(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": 1,
+            "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
+            "clientInfo": {"name": "code-debug", "title": "Code Debug", "version": env!("CARGO_PKG_VERSION")}
+        }}));
+    }
+
+    fn prompt(&mut self, text: &str, o: &mut Turn) {
+        if self.session.is_empty() {
+            return self.wait.push(text.into());
+        }
+        self.text.clear();
+        let p = json!({"sessionId": self.session, "prompt": [{"type": "text", "text": text}]});
+        self.turn = self.call("session/prompt", p, o);
+    }
+
+    fn answer(&mut self, id: &str, r: Reply, o: &mut Turn) {
+        let Some((raw, opts, key)) = self.asks.remove(id) else { return };
+        if r == Reply::Session {
+            // "always" would be saved for good, so remember it here instead
+            self.always.insert(key);
+        }
+        let res = Self::pick(&opts, if r == Reply::Deny { "reject_once" } else { "allow_once" });
+        o.send.push(json!({"jsonrpc": "2.0", "id": raw, "result": res}));
+    }
+
+    fn stop(&mut self, o: &mut Turn) {
+        if self.turn == 0 {
+            self.wait.clear();
+            return o.ev.push(Ev::Stopped);
+        }
+        o.send.push(json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": self.session}}));
+        for (_, (raw, ..)) in self.asks.drain() {
+            o.send.push(json!({"jsonrpc": "2.0", "id": raw, "result": {"outcome": {"outcome": "cancelled"}}}));
+        }
+    }
+
+    fn line(&mut self, v: &Value, o: &mut Turn) {
+        let Some(m) = v["method"].as_str() else {
+            let id = v["id"].as_u64().unwrap_or(0);
+            if let Some(e) = v["error"]["message"].as_str() {
+                // mode switching is optional, everything else matters
+                if id == 1 || id == 2 || id == self.turn {
+                    self.turn = 0;
+                    o.ev.push(Ev::Failed(e.into()));
+                }
+                return;
+            }
+            let r = &v["result"];
+            if id == 1 {
+                o.send.push(
+                    json!({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": self.dir, "mcpServers": []}}),
+                );
+            } else if id == 2 {
+                self.session = txt(&r["sessionId"]);
+                let p = json!({"sessionId": self.session, "modeId": "default"});
+                self.call("session/set_mode", p, o);
+                for t in std::mem::take(&mut self.wait) {
+                    self.prompt(&t, o);
+                }
+            } else if id == self.turn {
+                self.turn = 0;
+                let t = std::mem::take(&mut self.text);
+                o.ev.push(match r["stopReason"].as_str() {
+                    Some("cancelled") => Ev::Stopped,
+                    Some("refusal") => Ev::Failed("Antigravity declined to answer this".into()),
+                    _ => Ev::Done(t),
+                });
+            }
+            return;
+        };
+        let p = &v["params"];
+        match m {
+            "session/update" => {
+                let u = &p["update"];
+                let id = txt(&u["toolCallId"]);
+                match u["sessionUpdate"].as_str().unwrap_or_default() {
+                    "agent_message_chunk" => {
+                        let t = txt(&u["content"]["text"]);
+                        self.text += &t;
+                        o.ev.push(Ev::Delta(t));
+                    }
+                    "tool_call" => {
+                        self.text.clear();
+                        o.ev.push(Ev::Fresh);
+                        let (_, what, detail) = self.describe(u);
+                        o.ev.push(Ev::Step { id, what, detail: detail.lines().next().unwrap_or_default().into() });
+                    }
+                    "tool_call_update" if matches!(u["status"].as_str(), Some("completed" | "failed")) => {
+                        o.ev.push(Ev::StepEnd { id, ok: u["status"] == "completed" })
+                    }
+                    _ => {}
+                }
+            }
+            "session/request_permission" => {
+                let t = &p["toolCall"];
+                let (what, title, detail) = self.describe(t);
+                let key = format!("{title}\n{detail}");
+                if self.always.contains(&key) {
+                    return o
+                        .send
+                        .push(json!({"jsonrpc": "2.0", "id": v["id"], "result": Self::pick(&p["options"], "allow_once")}));
+                }
+                let l: Vec<&str> = t["locations"].as_array().into_iter().flatten().filter_map(|l| l["path"].as_str()).collect();
+                let ok = !l.is_empty() && l.iter().all(|x| inside(&self.dir, x));
+                let id = v["id"].to_string();
+                self.asks.insert(id.clone(), (v["id"].clone(), p["options"].clone(), key));
+                o.ev.push(Ev::Ask(Ask { id, what, title, detail, inside: ok, keep: true }));
+            }
+            _ if !v["id"].is_null() => {
+                o.send.push(json!({"jsonrpc": "2.0", "id": v["id"], "error": {"code": -32601, "message": "not supported"}}))
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths() {
+        assert_eq!(rel("C:\\p\\app", "c:\\P\\app\\src\\a.rs"), "src/a.rs");
+        assert_eq!(rel("/p/app", "/p/apple/a"), "/p/apple/a");
+        assert!(inside("C:\\p\\app", "C:\\p\\app\\src\\a.rs"));
+        assert!(inside("/p/app", "src/a.rs"));
+        for bad in ["C:\\p\\app2\\a", "C:\\p\\app\\..\\x", "C:\\p\\app\\.git\\hooks\\pre-commit", ""] {
+            assert!(!inside("C:\\p\\app", bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn claude_session_answer_stays_in_the_session() {
+        let (mut c, mut o) = (Claude::new("C:\\p".into()), Turn::default());
+        c.line(
+            &json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "can_use_tool", "tool_name": "Bash",
+            "input": {"command": "npm test"}, "permission_suggestions": [{"type": "addRules", "destination": "localSettings"}]}}),
+            &mut o,
+        );
+        let Ev::Ask(a) = &o.ev[0] else { panic!() };
+        assert_eq!((a.what, a.detail.as_str(), a.keep), (What::Run, "npm test", true));
+        c.answer("r1", Reply::Session, &mut o);
+        let r = &o.send[0]["response"]["response"];
+        assert_eq!(r["updatedPermissions"][0]["destination"], "session");
+        assert_eq!(r["updatedInput"]["command"], "npm test");
+    }
+
+    #[test]
+    fn codex_waits_for_its_thread_and_reports_the_last_message() {
+        let (mut c, mut o) = (Codex::new("/p".into()), Turn::default());
+        c.open(&mut o);
+        c.prompt("hello", &mut o);
+        assert_eq!(o.send.len(), 1);
+        c.line(&json!({"id": 1, "result": {}}), &mut o);
+        c.line(&json!({"id": 2, "result": {"thread": {"id": "t"}}}), &mut o);
+        assert_eq!(o.send.last().unwrap()["method"], "turn/start");
+        c.line(
+            &json!({"method": "item/completed", "params": {"item": {"type": "agentMessage", "id": "m", "text": "42"}}}),
+            &mut o,
+        );
+        c.line(&json!({"method": "turn/completed", "params": {"turn": {"status": "completed"}}}), &mut o);
+        assert!(matches!(o.ev.last(), Some(Ev::Done(t)) if t == "42"));
+    }
+}
