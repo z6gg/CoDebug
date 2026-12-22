@@ -122,11 +122,10 @@ fn blob(m: &mut Mesh, at: Pos2, size: Vec2, (c, edge): (Color32, Color32), k: f3
 /// Two slow lights, yours from the lower left and your friend's from the upper right,
 /// and a third colour where they mix. `come` brings them in.
 fn lights(paint: &Painter, r: Rect, p: &Pal, time: f32, come: f32, k: f32) {
-    const all: [(f32, f32, f32, f32, u32, u32); 4] = [
+    const all: [(f32, f32, f32, f32, u32, u32); 3] = [
         (0.02, 1.02, 0.62, 0.62, 0xff8a3c, 0xd0266a),
         (0.98, -0.02, 0.62, 0.62, 0x4a86ff, 0x4b2bd8),
         (0.50, 1.16, 0.46, 0.40, 0xa03cf0, 0x5a28d0),
-        (1.04, 0.72, 0.34, 0.26, 0x22b8e8, 0x2458e0),
     ];
     let (w, h) = (r.width(), r.height());
     let mut m = Mesh::default();

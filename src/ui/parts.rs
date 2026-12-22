@@ -357,7 +357,7 @@ fn agent(ui: &mut Ui, p: &Pal, i: &Item) {
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
             ui.painter().rect_filled(r, 7, dim);
-            ui.painter().text(r.center(), Align2::CENTER_CENTER, ic::ROBOT, reg(14.0), ink);
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, ic::CODE_SIMPLE, reg(14.0), ink);
             ui.label(RichText::new(&i.name).font(med(13.5)).color(p.text));
             ui.label(RichText::new(side).font(reg(12.5)).color(p.faint));
         });

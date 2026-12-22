@@ -68,7 +68,7 @@ impl App {
                 let live = self.live();
                 let have = live && over.is_some();
                 let mut send = None;
-                if btn_on(ui, p, Look::Plain, ic::ROBOT, "Send output to my agent", have).clicked() {
+                if btn_on(ui, p, Look::Plain, ic::CODE_SIMPLE, "Send output to my agent", have).clicked() {
                     send = Some(true);
                 }
                 if btn_on(ui, p, Look::Plain, ic::USER, "Send output to friend", have).clicked() {

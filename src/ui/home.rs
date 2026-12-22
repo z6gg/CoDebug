@@ -134,7 +134,7 @@ impl App {
     }
 
     fn agent_menu(&mut self, ui: &mut Ui, p: &Pal) {
-        let c = chip(ui, p, ic::ROBOT, self.cfg.kind.name(), true);
+        let c = chip(ui, p, ic::CODE_SIMPLE, self.cfg.kind.name(), true);
         Popup::menu(&c).gap(6.0).show(|ui| {
             for k in kinds {
                 if pick(ui, p, 230.0, k.name(), status_word(&self.agent_status(k)), k == self.cfg.kind) {
