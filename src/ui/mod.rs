@@ -65,6 +65,13 @@ struct Seen {
     said: usize,
 }
 
+impl Seen {
+    /// The agent can't go on without you.
+    fn stuck(&self) -> bool {
+        self.asks > 0 || matches!(self.mood, Mood::NeedsYou | Mood::Limit | Mood::Failed)
+    }
+}
+
 pub struct App {
     /// on screen instead of the app while the start animation or the setup runs
     pub intro: Option<Intro>,

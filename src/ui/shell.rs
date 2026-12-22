@@ -239,7 +239,7 @@ impl App {
             let on = self.tab == Tab::Session;
             let under = ui.painter().add(Shape::Noop);
             let mut open: Option<Rect> = None;
-            let (r, _, hit) = nav_row(ui, p, icon, name, "", on, self.asks > 0 && !on);
+            let (r, _, hit) = nav_row(ui, p, icon, name, "", on, self.seen.stuck() && !on);
             if hit {
                 self.go_to(Tab::Session, now);
             }
