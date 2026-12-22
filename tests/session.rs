@@ -53,6 +53,9 @@ async fn session(a: Kind, b: Kind, guest_access: Access, opts: Opts) {
 
     let live = |s: &State| (s.phase == Phase::Live).then_some(());
     until(&guest, "guest live", live).await;
+    guest.act(Do::Pause(true));
+    until(&guest, "paused message", |s| (s.mood == Mood::Paused && s.count == 1).then_some(())).await;
+    guest.act(Do::Pause(false));
     guest.act(Do::Chat("hi from bob".into()));
     let (done, ok) = tokio::join!(
         until(&host, "host solved", |s| (s.mood == Mood::Solved).then(|| s.items.clone())),

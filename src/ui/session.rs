@@ -172,7 +172,7 @@ impl App {
                     if btn(ui, p, Look::Main, ic::PLAY, "Resume").clicked() {
                         self.core.act(Do::Pause(false));
                     }
-                } else if btn(ui, p, Look::Plain, ic::PAUSE, "Pause").clicked() {
+                } else if mood != Mood::Solved && btn(ui, p, Look::Plain, ic::PAUSE, "Pause").clicked() {
                     self.core.act(Do::Pause(true));
                 }
                 if btn(ui, p, Look::Quiet, ic::GIT_DIFF, "See changes").clicked() {
@@ -200,7 +200,7 @@ impl App {
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         // grows with the text up to about five lines, going by its height in the last frame
                         let tid = id.with("tall");
-                        let tall = ui.data(|d| d.get_temp(tid)).unwrap_or(22.0_f32).clamp(22.0, 110.0);
+                        let tall = ui.data(|d| d.get_temp(tid)).unwrap_or(38.0_f32).clamp(38.0, 128.0);
                         ScrollArea::vertical().max_height(tall).min_scrolled_height(tall).show(ui, |ui| {
                             let hint = if self.to_friend {
                                 "Write to your friend".to_owned()
@@ -208,7 +208,8 @@ impl App {
                                 format!("Tell {agent} something")
                             };
                             let newline = KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter);
-                            let e = parts::edit(TextEdit::multiline(&mut self.words), p, &hint);
+                            let e = parts::edit(TextEdit::multiline(&mut self.words), p, &hint)
+                                .frame(Frame::NONE.inner_margin(egui::Margin::symmetric(4, 9)));
                             let r = ui.add(e.id(id).desired_rows(1).desired_width(f32::INFINITY).return_key(newline));
                             ui.data_mut(|d| d.insert_temp(tid, r.rect.height()));
                             go |= r.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);

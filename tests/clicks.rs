@@ -24,6 +24,8 @@ fn window(kind: Kind, dir: &Path, task: &str) -> Win {
 }
 
 fn click(h: &mut Win, name: &str) {
+    // the layout has to settle, or the click lands where the button used to be
+    h.run_steps(3);
     h.get_by_label(name).click();
     h.run_steps(3);
 }
@@ -84,8 +86,6 @@ fn a_whole_session_with_the_mouse() {
     click(&mut a, "Send");
     until(&mut a, &mut b, "chat", |_, b| look(b, |s| s.items.iter().any(|i| i.text == "thanks!")));
 
-    click(&mut a, "Pause");
-    click(&mut a, "Resume");
     for (name, tab) in [("Files", Tab::Files), ("Changes", Tab::Changes), ("Run", Tab::Run), ("Settings", Tab::Settings)] {
         click(&mut a, name);
         assert_eq!(a.state().tab, tab);
