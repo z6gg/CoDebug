@@ -2,7 +2,7 @@
 name = "codebug"
 version = "1.9.0"
 edition = "2024"
-description = "Your AI agent and your friend's, working together across both PCs"
+description = "Your AI agent and your friends' agents, working together across all your PCs"
 repository = "https://github.com/z6gg/CoDebug"
 
 [lib]

@@ -313,8 +313,8 @@ impl App {
         match step {
             0 => {
                 page.vertical_centered(|ui| {
-                    say(ui, "Two people, two PCs, one project.", med(18.0), p.text);
-                    say(ui, "Your coding agent and your friend's work on it together.", reg(15.0), p.muted);
+                    say(ui, "You, your friends, one project.", med(18.0), p.text);
+                    say(ui, "Your coding agents work on it together.", reg(15.0), p.muted);
                     ui.add_space(22.0);
                     if big_btn(ui, p, "Get started") {
                         to = Some(1);

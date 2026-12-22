@@ -1,5 +1,5 @@
 pkgbase = codebug-bin
-	pkgdesc = Your AI agent and your friend's, working together across both PCs
+	pkgdesc = Your AI agent and your friends' agents, working together across all your PCs
 	pkgver = 1.8.2
 	pkgrel = 1
 	url = https://github.com/z6gg/CoDebug

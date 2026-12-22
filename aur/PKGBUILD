@@ -3,7 +3,7 @@
 pkgname=codebug-bin
 pkgver=1.8.2
 pkgrel=1
-pkgdesc="Your AI agent and your friend's, working together across both PCs"
+pkgdesc="Your AI agent and your friends' agents, working together across all your PCs"
 arch=('x86_64')
 url='https://github.com/z6gg/CoDebug'
 license=('LicenseRef-none')

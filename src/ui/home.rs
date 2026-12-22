@@ -44,7 +44,12 @@ impl App {
                     arrive(ui, |ui| {
                         ui.vertical_centered(|ui| {
                             say(ui, "What should we work on together?", bold(28.0), p.text);
-                            say(ui, "Your agent and your friend's agent team up on it, across both PCs.", reg(14.5), p.muted);
+                            say(
+                                ui,
+                                "Your agent and your friends' agents team up on it, across all your PCs.",
+                                reg(14.5),
+                                p.muted,
+                            );
                         });
                     });
                     ui.add_space(18.0);
