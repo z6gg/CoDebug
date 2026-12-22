@@ -194,7 +194,9 @@ impl App {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let full = !self.words.trim().is_empty();
-                    let mut go = btn_on(ui, p, Look::Main, ic::PAPER_PLANE_RIGHT, "", full).on_hover_text("Send").clicked();
+                    let sent = btn_on(ui, p, Look::Main, ic::PAPER_PLANE_RIGHT, "", full).on_hover_text("Send");
+                    sent.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, full, "Send"));
+                    let mut go = sent.clicked();
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         // grows with the text up to about five lines, going by its height in the last frame
                         let tid = id.with("tall");
