@@ -23,8 +23,7 @@ jobs:
         with:
           cache-on-failure: true
       - run: cargo clippy --locked --all-targets
-      # the pictures of every screen are drawn on Linux, here they take ten times as long
-      - run: cargo test --locked --no-fail-fast --lib --bins --test clicks --test session
+      - run: cargo test --locked --no-fail-fast
       - name: test through the public relay
         run: cargo test --locked --test session -- --ignored
       - run: cargo build --release --locked --bin codebug --example duo

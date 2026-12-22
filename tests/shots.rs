@@ -1,4 +1,6 @@
 //! Draws every screen to shots/*.png, so a change to the UI can be looked at from CI.
+//! Only on Linux, the Windows runner takes ten times as long.
+#![cfg(target_os = "linux")]
 
 use codebug::agent::{Access, Ask, Kind, Status, What};
 use codebug::core::{Item, Mood, Peer, Phase, Role, Sort, State, Talk};
