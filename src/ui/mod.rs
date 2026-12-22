@@ -367,6 +367,8 @@ impl App {
         };
         match (self.tab, act) {
             _ if !self.cfg.waves => (0.0, 0.0),
+            // the app greets you after the setup
+            (Tab::Session, _) if self.intro.as_ref().is_some_and(|i| i.full) => (0.5, 1.0),
             (Tab::Session, 0) if self.eager => (0.12, 0.7),
             (Tab::Session, 1) => (0.5, 1.0),
             // a last swell when both are in, then it makes room for the words
