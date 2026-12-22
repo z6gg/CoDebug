@@ -171,8 +171,8 @@ pub fn swap<R>(ui: &mut Ui, id: Id, key: impl Hash, rise: f32, still: bool, add:
         }
         s.pass = pass;
         let t = if still { 9.0 } else { (now - s.at) as f32 };
-        if t < 0.2 {
-            let k = soft(t / 0.2);
+        if t < 0.18 {
+            let k = soft(t / 0.18);
             ghost(ui.painter(), &s.old, 1.0 - k, down(-0.6 * rise * k));
         } else {
             s.old.clear();
@@ -183,7 +183,8 @@ pub fn swap<R>(ui: &mut Ui, id: Id, key: impl Hash, rise: f32, still: bool, add:
     let out = if t < 0.5 {
         ctx.request_repaint();
         moved(ui, down(rise * (1.0 - land(t / 0.5))), |ui| {
-            ui.multiply_opacity(soft((t - 0.06) / 0.3));
+            // not before the old one is nearly gone, or their words mix
+            ui.multiply_opacity(soft((t - 0.11) / 0.3));
             add(ui)
         })
     } else {

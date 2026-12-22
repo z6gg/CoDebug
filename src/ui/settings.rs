@@ -66,7 +66,7 @@ impl App {
     }
 
     fn prefs(&mut self, ui: &mut Ui, p: &Pal) {
-        title(ui, p, "Settings");
+        arrive(ui, |ui| title(ui, p, "Settings"));
         ui.add_space(6.0);
         row(ui, p, "Your name", "What your friend sees", |ui| {
             field(ui, p, "name", &mut self.cfg.name, "Your name", 220.0);
@@ -111,7 +111,7 @@ impl App {
             switch(ui, p, "Flash the taskbar", &mut self.cfg.flash);
         });
         ui.add_space(16.0);
-        say(ui, "Agents", super::theme::bold(17.0), p.text);
+        arrive(ui, |ui| say(ui, "Agents", super::theme::bold(17.0), p.text));
         for (n, k) in kinds.into_iter().enumerate() {
             let st = self.agent_status(k);
             let word = match st {
@@ -138,7 +138,7 @@ impl App {
                 }
             });
         }
-        if btn(ui, p, Look::Plain, ic::ARROW_CLOCKWISE, "Check agents again").clicked() {
+        if arrive(ui, |ui| btn(ui, p, Look::Plain, ic::ARROW_CLOCKWISE, "Check agents again")).clicked() {
             self.check_agents();
         }
     }
