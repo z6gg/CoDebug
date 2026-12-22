@@ -1,12 +1,14 @@
 //! Runs a whole session between two real agents on one PC, over the real relay:
 //! duo <claude|codex|antigravity> <dir> <claude|codex|antigravity> <dir> <problem>
+//! duo remote <claude|codex|antigravity> <dir> <task>
+//! lets one agent work in <dir> as if it was on a friend's PC.
 //! It approves everything, so only point it at throwaway folders.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use codebug::agent::{Access, Kind, Reply};
-use codebug::core::{Core, Do, Go, Mood, Phase};
+use codebug::agent::{Access, Kind, Reply, What};
+use codebug::core::{Core, Do, Go, Mood, Phase, Talk};
 use codebug::net::Opts;
 
 fn go(kind: &str, dir: &str, name: &str) -> Go {
@@ -23,12 +25,20 @@ fn go(kind: &str, dir: &str, name: &str) -> Go {
 #[tokio::main]
 async fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
+    if a.first().is_some_and(|a| a == "--tools") {
+        return codebug::remote::pipe();
+    }
+    let far = a[0] == "remote";
     let rt = tokio::runtime::Handle::current();
     let opts = Opts { relay: true, direct: std::env::var_os("relay_only").is_none() };
     let new = || Core::new(&rt, Arc::new(|| {}), opts, false);
     let (host, guest) = (new(), new());
-    host.act(Do::Host(go(&a[0], &a[1], "Host"), a[4].clone()));
-    let mut second = Some(go(&a[2], &a[3], "Guest"));
+    if far {
+        host.act(Do::Lead(Go { access: Access::Edit, ..go(&a[1], &a[2], "Host") }, a[3].clone(), Talk::Free));
+    } else {
+        host.act(Do::Host(go(&a[0], &a[1], "Host"), a[4].clone()));
+    }
+    let mut second = Some(if far { go(&a[1], &a[2], "Guest") } else { go(&a[2], &a[3], "Guest") });
     let mut shown = 0;
     for _ in 0..3000 {
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -36,7 +46,10 @@ async fn main() {
             let s = c.state.lock().unwrap();
             for q in &s.asks {
                 println!("[approve] {} {}", q.title, q.detail.replace('\n', " "));
-                c.act(Do::Answer(q.id.clone(), Reply::Once));
+                c.act(match q.what {
+                    What::Question => Do::Words(q.id.clone(), "I don't know, decide yourself".into()),
+                    _ => Do::Answer(q.id.clone(), Reply::Once),
+                });
             }
             if let Some(e) = &s.err {
                 return println!("[error] {e}");
@@ -47,10 +60,13 @@ async fn main() {
             && let Some(g) = second.take()
         {
             println!("[invite] {} characters, relay {relay}", code.len());
-            guest.act(Do::Join(g, code.clone()));
+            guest.act(if far { Do::Guest(g, code.clone()) } else { Do::Join(g, code.clone()) });
         }
         for i in &s.items[shown..] {
             println!("[{} {:?}] {}: {}", if i.mine { "host" } else { "guest" }, i.sort, i.name, i.text);
+            if far {
+                println!("    why: {} | out: {}", i.why, i.out.chars().take(300).collect::<String>());
+            }
         }
         shown = s.items.len();
         if matches!(s.mood, Mood::Solved | Mood::Limit | Mood::Failed | Mood::NeedsYou) {

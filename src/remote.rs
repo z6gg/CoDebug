@@ -88,11 +88,15 @@ impl Act {
     /// What to look out for before saying yes.
     pub fn warn(&self, dir: &Path) -> &'static str {
         match self {
+            Act::Run { line, .. } if sly(line) => "Careful. This has characters in it that you can't see.",
             Act::Run { line, .. } if risky(line) => {
                 "Look closely. This kind of command can delete things, change the system or open private files."
             }
+            Act::Run { line, .. } if line.len() > 400 || line.lines().count() > 6 => {
+                "This is long. Scroll down and read all of it."
+            }
             _ => match self.path() {
-                Some(p) if secret(p) => "This file can hold passwords or keys.",
+                Some(p) if hidden(dir, p) => "This file can hold passwords or keys.",
                 Some(p) if place(dir, p).is_none() => "This is outside the folder you picked.",
                 _ => "",
             },
@@ -105,7 +109,7 @@ impl Act {
             Act::About | Act::Output { .. } | Act::Stop { .. } => Gate::Go,
             Act::Question { .. } => Gate::Ask,
             Act::List { path } | Act::Read { path, .. } | Act::Find { path, .. } => {
-                if place(dir, path).is_some() && !secret(path) { Gate::Go } else { Gate::Ask }
+                if place(dir, path).is_some() && !hidden(dir, path) { Gate::Go } else { Gate::Ask }
             }
             _ if access == Access::Read => Gate::No,
             _ if access == Access::Ask => Gate::Ask,
@@ -117,7 +121,7 @@ impl Act {
                 }
             }
             Act::Run { line, .. } => {
-                if risky(line) {
+                if risky(line) || sly(line) {
                     Gate::Ask
                 } else {
                     Gate::Go
@@ -143,6 +147,10 @@ fn place(dir: &Path, p: &str) -> Option<PathBuf> {
 
 /// The real place of a path, also for a file that does not exist yet.
 fn full(dir: &Path, p: &str) -> Option<PathBuf> {
+    // even looking at a path on another computer would sign in there
+    if p.trim().replace('\\', "/").starts_with("//") {
+        return None;
+    }
     let p = dir.join(p.trim());
     let mut have = p.as_path();
     let mut rest = vec![];
@@ -158,20 +166,37 @@ fn full(dir: &Path, p: &str) -> Option<PathBuf> {
 }
 
 fn plain_edit(dir: &Path, p: &str) -> bool {
+    let (Some(at), Ok(root)) = (place(dir, p), dir.canonicalize()) else { return false };
     // folders like .git and .vscode hold things that run by themselves
-    place(dir, p).is_some() && !secret(p) && !p.split(['/', '\\']).any(|s| s.len() > 1 && s.starts_with('.') && s != "..")
+    let odd = |c: Component| c.as_os_str().to_string_lossy().starts_with('.');
+    !hidden(dir, p) && !at.strip_prefix(root).is_ok_and(|r| r.components().any(odd))
 }
 
 /// Files people keep passwords and keys in.
 fn secret(p: &str) -> bool {
     let p = p.to_lowercase().replace('\\', "/");
     let name = p.rsplit('/').next().unwrap_or_default();
+    // Windows opens "a.key." and "a.key::$DATA" as a.key
+    let name = name.split(':').next().unwrap_or_default().trim_end_matches(['.', ' ']);
     name.starts_with(".env")
         || [".pem", ".key", ".pfx", ".p12", ".kdbx", ".ppk"].iter().any(|e| name.ends_with(e))
         || ["id_rsa", "id_ed25519", "credentials", "login data", "cookies", ".npmrc", ".netrc", ".git-credentials"]
             .iter()
             .any(|n| name.starts_with(n))
         || p.split('/').any(|s| matches!(s, ".ssh" | ".aws" | ".gnupg"))
+}
+
+/// The same, also when it is reached by another name.
+fn hidden(dir: &Path, p: &str) -> bool {
+    secret(p) || full(dir, p).is_some_and(|f| secret(&f.to_string_lossy()))
+}
+
+/// Characters that don't show, or make text look like something else.
+fn sly(s: &str) -> bool {
+    s.chars().any(|c| {
+        c.is_control() && !matches!(c, '\n' | '\r' | '\t')
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+    })
 }
 
 /// Commands that ask even with free access. It can't catch everything, so it is a second look and not a wall.
@@ -752,7 +777,19 @@ mod tests {
         let run = |l: &str| Act::Run { line: l.into(), secs: 1 };
         for a in [Access::Read, Access::Ask, Access::Edit] {
             assert_eq!(read("src/a.rs").gate(a, &d), Gate::Go);
-            for p in ["../x", "src/../../x", "/etc/passwd", ".env", "src/.env.local", "id_rsa", "nope/../../../x"] {
+            for p in [
+                "../x",
+                "src/../../x",
+                "/etc/passwd",
+                ".env",
+                "src/.env.local",
+                "id_rsa",
+                "//pc/share/a",
+                "\\\\pc\\share",
+                "a.key.",
+                "a.pem::$DATA",
+                "nope/../../../x",
+            ] {
                 assert_eq!(read(p).gate(a, &d), Gate::Ask, "{p}");
             }
         }

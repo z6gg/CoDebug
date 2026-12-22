@@ -1,6 +1,6 @@
 //! The Remote tab: our agent on a friend's PC, or a friend's agent on this one.
 
-use eframe::egui::{self, Align, Frame, Layout, RichText, ScrollArea, Stroke, TextEdit, Ui};
+use eframe::egui::{self, Align, Frame, Layout, RichText, ScrollArea, Stroke, TextEdit, Ui, vec2};
 use egui_phosphor::regular as ic;
 
 use super::App;
@@ -212,7 +212,8 @@ impl App {
                         f.inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.spacing_mut().item_spacing.y = 7.0;
-                            ui.horizontal(|ui| {
+                            let row = vec2(ui.available_width(), 34.0);
+                            ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
                                 ui.label(RichText::new(ic::FOLDER).font(reg(16.0)).color(p.you));
                                 say(ui, "It works in this folder", med(14.0), p.text);
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

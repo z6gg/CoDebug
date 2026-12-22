@@ -40,8 +40,10 @@ fn until(a: &mut Win, b: &mut Win, what: &str, done: impl Fn(&Win, &Win) -> bool
     for _ in 0..1200 {
         for h in [&mut *a, &mut *b] {
             h.run_steps(1);
-            if h.query_by_label("Allow once").is_some() {
-                click(h, "Allow once");
+            for b in ["Allow once", "Skip"] {
+                if h.query_by_label(b).is_some() {
+                    click(h, b);
+                }
             }
         }
         if done(a, b) {
@@ -53,8 +55,13 @@ fn until(a: &mut Win, b: &mut Win, what: &str, done: impl Fn(&Win, &Win) -> bool
     panic!("no {what}\n{}\n{}", s(a), s(b));
 }
 
-#[test]
-fn a_whole_session_with_the_mouse() {
+/// A folder with the pretend agent under the names of the real ones, first in the PATH.
+fn agents() -> std::path::PathBuf {
+    static made: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    made.get_or_init(make).clone()
+}
+
+fn make() -> std::path::PathBuf {
     let me = std::env::current_exe().unwrap();
     let ext = std::env::consts::EXE_SUFFIX;
     let mock = me.ancestors().map(|d| d.join("examples").join(format!("mock{ext}"))).find(|f| f.exists()).unwrap();
@@ -65,8 +72,61 @@ fn a_whole_session_with_the_mouse() {
     }
     let path =
         std::env::join_paths(std::iter::once(dir.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())));
-    // nothing else is running yet
+    // whoever comes first does this before anything is started
     unsafe { std::env::set_var("PATH", path.unwrap()) };
+    dir
+}
+
+#[test]
+fn a_friend_without_an_agent_gets_help() {
+    agents();
+    let _ = codebug::remote::program.set(env!("CARGO_BIN_EXE_codebug").into());
+    let dir = std::env::temp_dir().join(format!("cd-help-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut a = window(Kind::Claude, &dir, "");
+    let mut b = window(Kind::Claude, &dir, "");
+    // whoever gets help has nothing installed
+    *b.state_mut().status.lock().unwrap() = [Status::Missing, Status::Missing, Status::Missing];
+    click(&mut a, "Remote");
+    a.state_mut().cfg.errand = "the port is closed".into();
+    a.run_steps(10);
+    assert!(a.query_by_label("Files").is_none(), "nothing about this PC in the way");
+    click(&mut a, "Create invite");
+    until(&mut a, &mut b, "invite", |a, _| look(a, |s| matches!(s.phase, Phase::Inviting { .. })));
+    let code = look(&a, |s| match &s.phase {
+        Phase::Inviting { code, .. } => code.clone(),
+        _ => unreachable!(),
+    });
+    click(&mut a, "Together");
+    assert!(a.state().cfg.remote, "an open session keeps its tab");
+
+    // the friend is still in the other tab, the code knows where to go
+    b.state_mut().cfg.share = dir.to_string_lossy().into();
+    b.state_mut().code_in = code;
+    b.run_steps(2);
+    click(&mut b, "Continue");
+    b.run_steps(20);
+    assert!(b.state().visit.is_some() && look(&b, |s| s.phase == Phase::Idle), "nobody is let in before a yes");
+    click(&mut b, "Ask me each time");
+    click(&mut b, "Allow and connect");
+    until(&mut a, &mut b, "solution", |a, b| [a, b].iter().all(|h| look(h, |s| s.mood == Mood::Solved)));
+    assert_eq!(std::fs::read_to_string(dir.join("made.txt")).unwrap(), "echo hi");
+    b.run_steps(20);
+    click(&mut b, "Details of to see if commands work");
+    click(&mut b, "Changes");
+    assert_eq!(b.state().tab, Tab::Changes);
+    click(&mut b, "Current session");
+    b.run_steps(20);
+    click(&mut b, "Stop it now");
+    until(&mut a, &mut b, "end", |a, b| [a, b].iter().all(|h| look(h, |s| s.phase == Phase::Ended)));
+    click(&mut b, "Together");
+    until(&mut a, &mut b, "reset", |_, b| look(b, |s| s.phase == Phase::Idle));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_whole_session_with_the_mouse() {
+    let dir = agents();
 
     let mut a = window(Kind::Claude, &dir, "the port is closed");
     let mut b = window(Kind::Codex, &dir, "");

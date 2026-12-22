@@ -68,6 +68,9 @@ impl App {
                                 (self.tab, self.tab_at) = (Tab::Changes, now);
                             }
                             if role == Role::Guest {
+                                if n == 0 {
+                                    return;
+                                }
                                 say(ui, "There you can also undo them", reg(12.5), p.faint);
                                 return;
                             }

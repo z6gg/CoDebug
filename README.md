@@ -22,6 +22,20 @@ Your friend does the same on their PC.
 
 Everything else is in the app too: a file editor, the list of changes with undo, a place to run commands and send the output across, and the history of past sessions.
 
+## Remote: when only one of you has an agent
+
+Switch from **Together** to **Remote** at the top of the sidebar. There your agent works on your friend's PC, and your friend needs nothing but CoDebug.
+
+1. Say what your agent should do there and press **Create invite**.
+2. Your friend pastes the code, picks a folder and chooses what your agent may do: **look only**, **ask me each time** or **free access**.
+3. Both of you see every step with its reason and its result. Your friend can hold or stop it at any time, and undo changes to files on the **Changes** page.
+
+You decide whether your agent asks you first too, and whether your friend can give it tasks: not at all, through you, or directly.
+
+It can read, search, write and edit files, run commands and ask your friend questions. It is not a remote desktop or a server: nothing stays installed, no port is opened, and it ends with the session. The rules are enforced on your friend's PC. Files outside the folder and files that can hold passwords always ask first.
+
+A command still runs with your friend's rights, and spotting risky ones is a second look, not a guarantee. Only let someone in you trust, and read before you say yes.
+
 ## Connecting, also from Egypt
 
 There is nothing to set up. The app tries every path at once and uses the fastest one that works:
@@ -55,9 +69,10 @@ git pull && makepkg -si
 ## Good to know
 
 - An invite code lets one person in, for one session. Send it privately.
+- You both need the same version of CoDebug.
 - **What the agent may do** in Settings is read only, ask me (the default) or edit freely. Rules you already gave your agent, like commands Claude is always allowed to run, still apply.
 - The agents use your own accounts and limits. They stop after 40 messages unless you raise it.
 
 ## Build
 
-GitHub Actions builds and tests every push, see [build.yml](.github/workflows/build.yml). It is all Rust: `src/ui` is the window (egui), `src/agent.rs` runs the agents, `src/net.rs` is the link (iroh) and `src/core.rs` ties them together.
+GitHub Actions builds and tests every push, see [build.yml](.github/workflows/build.yml). It is all Rust: `src/ui` is the window (egui), `src/agent.rs` runs the agents, `src/remote.rs` is the work on a friend's PC, `src/net.rs` is the link (iroh) and `src/core.rs` ties them together.
