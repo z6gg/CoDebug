@@ -190,7 +190,7 @@ impl App {
         let c = chip(ui, p, ic::LOCK_SIMPLE, access[self.cfg.access as usize].1, true);
         menu(ui, &c, |ui| {
             for (a, name, hint) in access {
-                if pick(ui, p, 400.0, name, hint, a == self.cfg.access) {
+                if pick(ui, p, 450.0, name, hint, a == self.cfg.access) {
                     self.cfg.access = a;
                     self.core.act(Do::Access(a));
                 }
