@@ -5,6 +5,42 @@ use std::io::{BufRead, Write};
 
 use serde_json::{Value, json};
 
+/// Uses the tools for the other PC like a real agent would, and returns what came back.
+fn far(exe: &str, env: Vec<(String, String)>) -> String {
+    let mut c = std::process::Command::new(exe);
+    c.arg("--tools").envs(env).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
+    let mut c = c.spawn().unwrap();
+    let mut to = c.stdin.take().unwrap();
+    let mut from = std::io::BufReader::new(c.stdout.take().unwrap()).lines();
+    let mut ask = |v: Value| -> Value {
+        writeln!(to, "{v}").unwrap();
+        serde_json::from_str(&from.next().unwrap().unwrap()).unwrap()
+    };
+    let hi = ask(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}));
+    assert_eq!(hi["result"]["protocolVersion"], "2025-06-18");
+    assert!(ask(json!({"jsonrpc": "2.0", "id": 2, "method": "server/discover"}))["error"].is_object());
+    let list = ask(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}));
+    assert!(list["result"]["tools"].as_array().unwrap().len() > 5);
+    let calls = [
+        ("about_pc", json!({"why": "to know the PC"})),
+        ("run_command", json!({"command": "echo hi", "why": "to see if commands work"})),
+        ("write_file", json!({"path": "made.txt", "content": "echo hi", "why": "to leave a note"})),
+        ("ask_person", json!({"question": "echo hi, is it on?", "why": "only you can see it"})),
+    ];
+    let mut out = String::new();
+    for (name, a) in calls {
+        let r = ask(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": name, "arguments": a}}));
+        out += &format!("{name} {} {}\n", r["result"]["isError"], r["result"]["content"][0]["text"].as_str().unwrap());
+    }
+    drop(to);
+    c.wait().unwrap();
+    out
+}
+
+fn pairs(v: &Value) -> Vec<(String, String)> {
+    v.as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.as_str().unwrap().into())).collect()
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let has = |s: &str| args.iter().any(|a| a == s);
@@ -23,7 +59,17 @@ fn main() {
             _ => format!("{who} is happy\n[[done]]"),
         }
     };
-    if has("-p") {
+    if let Some(n) = args.iter().position(|a| a == "--mcp-config") {
+        let v: Value = serde_json::from_slice(&std::fs::read(&args[n + 1]).unwrap()).unwrap();
+        let f = &v["mcpServers"]["friend"];
+        assert!(has("--strict-mcp-config"));
+        while let Some(v) = lines.next() {
+            if v["type"] == "user" {
+                let text = far(f["command"].as_str().unwrap(), pairs(&f["env"])) + "[[done]]";
+                out(json!({"type": "result", "subtype": "success", "is_error": false, "result": text}));
+            }
+        }
+    } else if has("-p") {
         while let Some(v) = lines.next() {
             if v["type"] != "user" {
                 continue;
@@ -43,8 +89,21 @@ fn main() {
             out(json!({"type": "result", "subtype": "success", "is_error": false, "result": reply("claude", ok)}));
         }
     } else if has("app-server") {
+        let mut tools = Value::Null;
         while let Some(v) = lines.next() {
+            if v["method"] == "thread/start" {
+                tools = v["params"]["config"]["mcp_servers"]["friend"].clone();
+            }
             match v["method"].as_str() {
+                Some("turn/start") if !tools.is_null() => {
+                    out(json!({"id": v["id"], "result": {}}));
+                    out(json!({"method": "turn/started", "params": {"turn": {"id": "tu"}}}));
+                    let text = far(tools["command"].as_str().unwrap(), pairs(&tools["env"])) + "[[done]]";
+                    out(
+                        json!({"method": "item/completed", "params": {"item": {"type": "agentMessage", "id": "m", "text": text}}}),
+                    );
+                    out(json!({"method": "turn/completed", "params": {"turn": {"status": "completed"}}}));
+                }
                 Some("initialize") => out(json!({"id": v["id"], "result": {}})),
                 Some("thread/start") => out(json!({"id": v["id"], "result": {"thread": {"id": "th"}}})),
                 Some("turn/start") => {
@@ -71,12 +130,24 @@ fn main() {
             }
         }
     } else {
+        let mut tools = Value::Null;
         while let Some(v) = lines.next() {
+            if v["method"] == "session/new" {
+                tools = v["params"]["mcpServers"][0].clone();
+            }
             let done = |r: Value| out(json!({"jsonrpc": "2.0", "id": v["id"], "result": r}));
             match v["method"].as_str() {
                 Some("initialize") => done(json!({"protocolVersion": 1})),
                 Some("session/new") => done(json!({"sessionId": "s"})),
                 Some("session/set_mode") => done(json!({})),
+                Some("session/prompt") if !tools.is_null() => {
+                    let env = tools["env"].as_array().unwrap().iter();
+                    let env = env.map(|e| (e["name"].as_str().unwrap().into(), e["value"].as_str().unwrap().into())).collect();
+                    let text = far(tools["command"].as_str().unwrap(), env) + "[[done]]";
+                    out(json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s", "update":
+                        {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}}));
+                    done(json!({"stopReason": "end_turn"}));
+                }
                 Some("session/prompt") => {
                     let up = |u: Value| {
                         out(json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s", "update": u}}))

@@ -10,7 +10,7 @@ use super::theme::{Pal, bold, med, mono, reg};
 use super::{App, Relay};
 use crate::agent::{Access, Status, kinds};
 use crate::core::{Do, Phase};
-use crate::net;
+use crate::net::{self, Code};
 
 /// What the empty box suggests, one after the other.
 const ideas: [&str; 5] = [
@@ -60,7 +60,7 @@ impl App {
     }
 
     /// The suggestion in the empty box, fading over to the next one every few seconds.
-    fn idea(&self, ui: &Ui, p: &Pal, at: egui::Pos2) {
+    pub fn idea(&self, ui: &Ui, p: &Pal, at: egui::Pos2, ideas: &[&str]) {
         let every = 6.0;
         let t = if self.cfg.still { 1.0 } else { (ui.input(|i| i.time) - self.tab_at) as f32 };
         let (n, t) = ((t / every) as usize, t % every);
@@ -74,7 +74,8 @@ impl App {
         ui.painter().text(at + vec2(0.0, y), egui::Align2::LEFT_TOP, ideas[n % ideas.len()], reg(14.0), ink);
     }
 
-    fn start_form(&mut self, ui: &mut Ui, p: &Pal) {
+    /// Why the last try did not work.
+    pub fn trouble(&self, ui: &mut Ui, p: &Pal) {
         let err = self.core.state.lock().unwrap().err.clone();
         grow(ui, egui::Id::unique("start-err"), p.still, |ui| {
             let Some(e) = &err else { return };
@@ -83,6 +84,10 @@ impl App {
                 say(ui, e, reg(14.0), p.bad);
             });
         });
+    }
+
+    fn start_form(&mut self, ui: &mut Ui, p: &Pal) {
+        self.trouble(ui, p);
         let id = egui::Id::unique("task");
         let why = self.missing(true);
         composer(ui, p, id, 1.0, |ui| {
@@ -91,7 +96,7 @@ impl App {
             let out = e.id(id).desired_rows(3).desired_width(f32::INFINITY).show(ui);
             ui.ctx().accesskit_node_builder(id, |b| b.set_label("What to work on"));
             if self.cfg.task.is_empty() {
-                self.idea(ui, p, out.galley_pos);
+                self.idea(ui, p, out.galley_pos, &ideas);
             }
             ui.horizontal(|ui| {
                 let dir = self.folder().and_then(|d| Some(d.file_name()?.to_string_lossy().into_owned()));
@@ -167,7 +172,7 @@ impl App {
         None
     }
 
-    fn agent_menu(&mut self, ui: &mut Ui, p: &Pal) {
+    pub fn agent_menu(&mut self, ui: &mut Ui, p: &Pal) {
         let c = chip(ui, p, ic::CODE_SIMPLE, self.cfg.kind.name(), true);
         menu(ui, &c, |ui| {
             for k in kinds {
@@ -190,10 +195,19 @@ impl App {
         });
     }
 
-    fn join_form(&mut self, ui: &mut Ui, p: &Pal) {
-        say(ui, "Or join a friend", med(13.5), p.muted);
+    /// Takes any code. The code itself says what it is for.
+    pub fn join_form(&mut self, ui: &mut Ui, p: &Pal) {
+        let far = self.cfg.remote;
+        say(ui, if far { "Or let a friend's agent help you on this PC" } else { "Or join a friend" }, med(13.5), p.muted);
         let id = egui::Id::unique("code");
-        let (ok, why) = (net::valid(&self.code_in), self.missing(false));
+        let code = net::read(&self.code_in);
+        let ok = code.is_some();
+        let (word, why) = match code {
+            Some(Code::Help(_)) => ("Continue", None),
+            Some(Code::Pair) if far => ("Go to Together", None),
+            _ if far => ("Continue", None),
+            _ => ("Join session", self.missing(false)),
+        };
         Glow { bend: 16.0, rest: 0.0, power: 0.75 }.show(ui, p, id, |ui| {
             let res = Frame::new()
                 .fill(p.panel)
@@ -205,14 +219,20 @@ impl App {
                     // a fixed height, or the row fills the page
                     ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), Layout::right_to_left(Align::Center), |ui| {
                         let look = if ok { Look::Main } else { Look::Plain };
-                        let hit = btn_on(ui, p, look, "", "Join session", ok && why.is_none()).clicked();
+                        let hit = btn_on(ui, p, look, "", word, ok && why.is_none()).clicked();
                         let e = edit(TextEdit::singleline(&mut self.code_in), p, "Paste the invite code they sent you");
                         let r = ui.add(e.id(id).desired_width(f32::INFINITY));
                         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                        if (hit || enter && ok && why.is_none())
-                            && let Some(g) = self.go()
-                        {
-                            self.core.act(Do::Join(g, std::mem::take(&mut self.code_in)));
+                        if hit || enter && ok && why.is_none() {
+                            match code {
+                                Some(Code::Help(name)) => (self.cfg.remote, self.visit) = (true, Some(name)),
+                                Some(Code::Pair) if far => self.cfg.remote = false,
+                                _ => {
+                                    if let Some(g) = self.go() {
+                                        self.core.act(Do::Join(g, std::mem::take(&mut self.code_in)));
+                                    }
+                                }
+                            }
                         }
                     });
                 });
@@ -300,7 +320,9 @@ impl App {
             ui.vertical(|ui| {
                 ui.set_width(560.0);
                 let (r, _) = ui.allocate_exact_size(vec2(560.0, 64.0), Sense::hover());
-                let ready = self.ready_text();
+                let far = self.cfg.remote;
+                let guest = far && *phase == Phase::Joining;
+                let ready = if guest { "Nothing happens without you".into() } else { self.ready_text() };
                 let mut wire = ui.new_child(UiBuilder::new().max_rect(r));
                 super::wire::show(&mut wire, p, &self.core.state.lock().unwrap(), &ready, &[], self.cfg.still);
                 ui.add_space(28.0);
@@ -308,7 +330,12 @@ impl App {
                 swap(ui, egui::Id::unique("wait"), part, 14.0, p.still, |ui| match phase {
                     Phase::Inviting { code, relay } => {
                         title(ui, p, "Send this code to your friend");
-                        say(ui, "They paste it into CoDebug on their PC. It lets one person in, for this session only, so send it privately.", reg(15.0), p.muted);
+                        let hint = if far {
+                            "They paste it into CoDebug on their PC and choose what your agent may do there. They need no agent of their own. The code works once."
+                        } else {
+                            "They paste it into CoDebug on their PC. It lets one person in, for this session only, so send it privately."
+                        };
+                        say(ui, hint, reg(15.0), p.muted);
                         ui.add_space(12.0);
                         // the code writes itself into the box
                         let key = egui::Id::unique(("code", code));
@@ -335,6 +362,10 @@ impl App {
                                 ui.ctx().copy_text(code.clone());
                                 self.copied = now;
                                 ui.ctx().request_repaint_after_secs(1.7);
+                            }
+                            if btn(ui, p, Look::Plain, ic::DOWNLOAD_SIMPLE, "Copy the app's link").on_hover_text("For a friend who doesn't have CoDebug yet").clicked() {
+                                ui.ctx().copy_text("https://github.com/z6gg/CoDebug/releases/latest".into());
+                                self.tell("Link copied", now);
                             }
                             if btn(ui, p, Look::Quiet, "", "Cancel").clicked() {
                                 self.core.act(Do::Reset);

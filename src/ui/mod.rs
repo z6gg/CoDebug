@@ -1,5 +1,6 @@
 mod changes;
 mod code;
+mod far;
 mod files;
 mod glow;
 mod history;
@@ -26,8 +27,8 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Align2, Frame, Key, Panel, Sense, Ui, ViewportCommand, vec2};
 use egui_phosphor::regular as ic;
 
-use crate::agent::{Kind, Status, kinds};
-use crate::core::{Core, Do, Go, Mood, Phase, Sort};
+use crate::agent::{Kind, Status, What, kinds};
+use crate::core::{Core, Do, Go, Mood, Phase, Role, Sort};
 use crate::net::{self, Opts};
 use crate::notify;
 use crate::proc::{self, Job, Wake};
@@ -92,7 +93,10 @@ pub struct App {
     pub changes: Arc<Mutex<Vec<Change>>>,
     pub run: Option<Job>,
     pub code_in: String,
+    /// whose agent is at the door, by the code we were given
+    pub visit: Option<String>,
     pub words: String,
+    answer: String,
     pub cmd: String,
     pub files: files::Files,
     rt: tokio::runtime::Runtime,
@@ -166,7 +170,9 @@ impl App {
             changes: Default::default(),
             run: None,
             code_in: String::new(),
+            visit: None,
             words: String::new(),
+            answer: String::new(),
             cmd: cfg.cmds.first().cloned().unwrap_or_default(),
             files: Default::default(),
             rt,
@@ -248,8 +254,9 @@ impl App {
     }
 
     fn folder(&self) -> Option<PathBuf> {
-        let d = Path::new(&self.cfg.dir);
-        (!self.cfg.dir.is_empty() && d.is_dir()).then(|| d.into())
+        let dir = if self.cfg.remote { &self.cfg.share } else { &self.cfg.dir };
+        let d = Path::new(dir);
+        (!dir.is_empty() && d.is_dir()).then(|| d.into())
     }
 
     fn live(&self) -> bool {
@@ -297,10 +304,16 @@ impl App {
             return;
         }
         let friend = st.peer.as_ref().map_or("Your friend", |p| &p.name);
+        let agent = st.peer.as_ref().filter(|_| st.role == Role::Guest).map_or(&st.agent, |p| &p.agent);
         let changed = new.mood != was.mood;
         if self.cfg.need {
             if let Some(a) = st.asks.last().filter(|_| new.asks > was.asks) {
-                self.notify(ctx, &format!("{} asks for your permission", st.agent), &a.title);
+                let head = match a.what {
+                    What::Question => format!("{agent} has a question"),
+                    What::Other if st.role == Role::Lead => format!("{friend} wants to tell {agent} something"),
+                    _ => format!("{agent} asks for your permission"),
+                };
+                self.notify(ctx, &head, if a.why.is_empty() { &a.title } else { &a.why });
             }
             match new.mood {
                 Mood::NeedsYou if changed => {
@@ -345,7 +358,13 @@ impl App {
 
     /// How high the light at the bottom of the page stands, and how strong it is.
     fn swell(&self, act: u8, now: f64) -> (f32, f32) {
-        let mood = self.core.state.lock().unwrap().mood;
+        let mood = {
+            let s = self.core.state.lock().unwrap();
+            match &s.peer {
+                Some(q) if s.role == Role::Guest && s.mood == Mood::Idle => q.mood,
+                _ => s.mood,
+            }
+        };
         match (self.tab, act) {
             _ if !self.cfg.waves => (0.0, 0.0),
             (Tab::Session, 0) if self.eager => (0.12, 0.7),
@@ -413,12 +432,14 @@ impl App {
             && let Ok(d) = rx.try_recv()
         {
             if let Some(d) = d {
-                self.cfg.dir = d.to_string_lossy().into_owned();
+                let d = d.to_string_lossy().into_owned();
+                *(if self.cfg.remote { &mut self.cfg.share } else { &mut self.cfg.dir }) = d;
             }
             self.asked_dir = None;
         }
         // the first look at a folder is the state "Changes" compares with
         if self.probe
+            && self.local()
             && let Some(d) = self.folder()
         {
             let have = self.snap.lock().is_ok_and(|s| s.as_ref().is_some_and(|s| s.0 == d));
@@ -436,6 +457,7 @@ impl App {
             self.epoch = st.epoch;
             (self.sent, self.got) = (0, 0);
             if self.probe
+                && st.role != Role::Lead
                 && let Some(d) = self.folder()
             {
                 self.take_snap(d);
@@ -721,6 +743,7 @@ impl eframe::App for App {
                 Phase::Live | Phase::Ended => 2,
             };
             let scene = match self.tab {
+                Tab::Session if act == 0 => (Tab::Session, 0, self.cfg.remote as usize + self.visit.is_some() as usize),
                 Tab::Session => (Tab::Session, act, 0),
                 Tab::History => (Tab::History, 0, self.log_at),
                 t => (t, self.folder().is_some() as u8, 0),
@@ -738,6 +761,7 @@ impl eframe::App for App {
             motion::moved(ui, motion::down(rise), |ui| {
                 ui.multiply_opacity(seen);
                 motion::swap(ui, egui::Id::unique("page"), scene, 14.0, still, |ui| match self.tab {
+                    Tab::Session if act == 0 && self.cfg.remote => self.far_home(ui, &p),
                     Tab::Session if act == 0 => self.home_page(ui, &p),
                     Tab::Session if act == 1 => self.wait_page(ui, &p, &phase, now),
                     Tab::Session => self.session_page(ui, &p, now),

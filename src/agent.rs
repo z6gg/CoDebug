@@ -13,6 +13,7 @@ use tokio::process::Command;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::proc;
+use crate::remote::Door;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum Kind {
@@ -111,7 +112,7 @@ impl Kind {
         }
     }
 
-    fn command(self, exe: &Path, model: &str) -> Command {
+    fn command(self, exe: &Path, model: &str, tools: Option<&Path>) -> Command {
         let mut c = Command::new(exe);
         match self {
             Kind::Claude => {
@@ -119,6 +120,13 @@ impl Kind {
                 c.args(["--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"]);
                 c.args(["--disallowedTools", "AskUserQuestion,EnterPlanMode,ExitPlanMode"]);
                 c.args(["--permission-mode", "default"]);
+                if let Some(t) = tools {
+                    // nothing of its own, so it can't mix up this PC and the friend's
+                    c.args(["--tools", "", "--strict-mcp-config", "--allowedTools", "mcp__friend", "--disable-slash-commands"]);
+                    c.arg("--mcp-config").arg(t);
+                    // people take their time to approve something
+                    c.env("MCP_TOOL_TIMEOUT", "7200000").env("ENABLE_TOOL_SEARCH", "false");
+                }
                 if !model.is_empty() {
                     c.args(["--model", model]);
                 }
@@ -145,6 +153,8 @@ pub enum What {
     Edit,
     Run,
     Other,
+    /// answered with words
+    Question,
 }
 
 #[derive(Clone, Debug)]
@@ -157,6 +167,9 @@ pub struct Ask {
     pub inside: bool,
     /// the agent can remember a yes for the rest of the session
     pub keep: bool,
+    /// what the agent says it is for, and what to look out for
+    pub why: String,
+    pub warn: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -198,10 +211,39 @@ pub struct Agent {
     tx: UnboundedSender<Cmd>,
 }
 
+/// How an agent starts the program that has the tools for the friend's PC.
+type Tools = Option<(String, [(&'static str, String); 2])>;
+
+/// An empty folder to sit in, and the file that tells Claude about the tools.
+fn desk(door: &Door) -> std::io::Result<(PathBuf, PathBuf)> {
+    let ((exe, env), list) = (door.program(), door.list());
+    let dir = crate::store::root().join("remote").join("empty");
+    std::fs::create_dir_all(&dir)?;
+    let env: HashMap<_, _> = env.iter().cloned().collect();
+    let text = json!({"mcpServers": {"friend": {"command": exe, "args": ["--tools"], "env": env}}}).to_string();
+    let _ = std::fs::remove_file(&list);
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    std::io::Write::write_all(&mut o.open(&list)?, text.as_bytes())?;
+    Ok((dir, list))
+}
+
 impl Agent {
-    /// Dropping the Agent ends the process.
-    pub fn start(kind: Kind, exe: &Path, dir: &Path, model: &str, ev: UnboundedSender<Ev>) -> Result<Self, String> {
-        let mut c = kind.command(exe, model);
+    /// Dropping the Agent ends the process. With a `door` it works on the friend's PC and not in `dir`.
+    pub fn start(
+        kind: Kind,
+        exe: &Path,
+        dir: &Path,
+        model: &str,
+        door: Option<&Door>,
+        ev: UnboundedSender<Ev>,
+    ) -> Result<Self, String> {
+        let tools: Tools = door.map(|d| d.program());
+        let desk = door.map(desk).transpose().map_err(|e| format!("Could not prepare the tools: {e}"))?;
+        let dir = desk.as_ref().map_or(dir, |d| &d.0);
+        let mut c = kind.command(exe, model, desk.as_ref().map(|d| d.1.as_path()));
         c.current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // a session started from inside another agent must not inherit its markers
         c.env_remove("CLAUDECODE").env_remove("CLAUDE_CODE_ENTRYPOINT");
@@ -211,8 +253,8 @@ impl Agent {
         let dir = dir.to_string_lossy().into_owned();
         let drv: Box<dyn Driver> = match kind {
             Kind::Claude => Box::new(Claude::new(dir)),
-            Kind::Codex => Box::new(Codex::new(dir)),
-            Kind::Antigravity => Box::new(Acp::new(dir)),
+            Kind::Codex => Box::new(Codex { tools, ..Codex::new(dir) }),
+            Kind::Antigravity => Box::new(Acp { tools, ..Acp::new(dir) }),
         };
         tokio::spawn(run(kid, drv, rx, ev));
         Ok(Self { tx })
@@ -420,7 +462,16 @@ impl Driver for Claude {
                     detail = i.to_string();
                 }
                 let keep = q["permission_suggestions"].as_array().is_some_and(|a| !a.is_empty());
-                o.ev.push(Ev::Ask(Ask { id: id.clone(), what, title, detail, inside: inside(&self.dir, path), keep }));
+                o.ev.push(Ev::Ask(Ask {
+                    id: id.clone(),
+                    what,
+                    title,
+                    detail,
+                    inside: inside(&self.dir, path),
+                    keep,
+                    why: String::new(),
+                    warn: String::new(),
+                }));
                 self.asks.insert(id, q.clone());
             }
             "control_request" => o.send.push(json!({"type": "control_response", "response":
@@ -449,6 +500,7 @@ impl Driver for Claude {
 
 struct Codex {
     dir: String,
+    tools: Tools,
     thread: String,
     turn: String,
     wait: Vec<String>,
@@ -463,6 +515,7 @@ impl Codex {
     fn new(dir: String) -> Self {
         Self {
             dir,
+            tools: None,
             thread: String::new(),
             turn: String::new(),
             wait: vec![],
@@ -558,8 +611,17 @@ impl Driver for Codex {
             }
             if v["id"] == 1 {
                 o.send.push(json!({"method": "initialized"}));
-                o.send.push(json!({"id": 2, "method": "thread/start", "params":
-                    {"cwd": self.dir, "approvalPolicy": "untrusted", "sandbox": "workspace-write"}}));
+                let mut p = json!({"cwd": self.dir, "approvalPolicy": "untrusted", "sandbox": "workspace-write"});
+                if let Some((exe, env)) = &self.tools {
+                    let env: HashMap<_, _> = env.iter().cloned().collect();
+                    // its own ways to touch a PC are off, so it can't mix up this one and the friend's
+                    let off = ["shell_tool", "unified_exec", "apps", "plugins", "browser_use", "computer_use", "multi_agent"];
+                    let off: HashMap<_, _> = off.into_iter().map(|f| (f, false)).collect();
+                    p["sandbox"] = json!("read-only");
+                    p["config"] = json!({"features": off, "mcp_servers": {"friend": {"command": exe, "args": ["--tools"], "env": env,
+                        "default_tools_approval_mode": "approve", "tool_timeout_sec": 7200}}});
+                }
+                o.send.push(json!({"id": 2, "method": "thread/start", "params": p}));
             } else if v["id"] == 2 {
                 self.thread = txt(&v["result"]["thread"]["id"]);
                 for t in std::mem::take(&mut self.wait) {
@@ -616,6 +678,8 @@ impl Codex {
                 detail: Self::command(p),
                 inside: false,
                 keep: true,
+                why: String::new(),
+                warn: String::new(),
             },
             "item/fileChange/requestApproval" => {
                 let (paths, diff) = self.edits.get(p["itemId"].as_str().unwrap_or_default()).cloned().unwrap_or_default();
@@ -626,11 +690,16 @@ impl Codex {
                     detail: diff,
                     inside: p["grantRoot"].is_null() && !paths.is_empty() && paths.iter().all(|x| inside(&self.dir, x)),
                     keep: true,
+                    why: String::new(),
+                    warn: String::new(),
                 }
             }
             // things we never grant, answered so the turn does not hang
             "item/permissions/requestApproval" => {
                 return o.send.push(json!({"id": v["id"], "result": {"permissions": {}, "scope": "turn"}}));
+            }
+            "mcpServer/elicitation/request" if self.tools.is_some() && p["serverName"] == "friend" => {
+                return o.send.push(json!({"id": v["id"], "result": {"action": "accept", "content": {}}}));
             }
             "mcpServer/elicitation/request" => {
                 return o.send.push(json!({"id": v["id"], "result": {"action": "decline", "content": null}}));
@@ -647,6 +716,7 @@ impl Codex {
 
 struct Acp {
     dir: String,
+    tools: Tools,
     session: String,
     wait: Vec<String>,
     asks: HashMap<String, (Value, Value, String)>,
@@ -660,6 +730,7 @@ impl Acp {
     fn new(dir: String) -> Self {
         Self {
             dir,
+            tools: None,
             session: String::new(),
             wait: vec![],
             asks: HashMap::new(),
@@ -766,8 +837,16 @@ impl Driver for Acp {
             }
             let r = &v["result"];
             if id == 1 {
+                let tools: Vec<Value> = self
+                    .tools
+                    .iter()
+                    .map(|(exe, env)| {
+                        let env: Vec<Value> = env.iter().map(|(k, v)| json!({"name": k, "value": v})).collect();
+                        json!({"name": "friend", "command": exe, "args": ["--tools"], "env": env})
+                    })
+                    .collect();
                 o.send.push(
-                    json!({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": self.dir, "mcpServers": []}}),
+                    json!({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": self.dir, "mcpServers": tools}}),
                 );
             } else if id == 2 {
                 self.session = txt(&r["sessionId"]);
@@ -823,7 +902,16 @@ impl Driver for Acp {
                 let ok = !l.is_empty() && l.iter().all(|x| inside(&self.dir, x));
                 let id = v["id"].to_string();
                 self.asks.insert(id.clone(), (v["id"].clone(), p["options"].clone(), key));
-                o.ev.push(Ev::Ask(Ask { id, what, title, detail, inside: ok, keep: true }));
+                o.ev.push(Ev::Ask(Ask {
+                    id,
+                    what,
+                    title,
+                    detail,
+                    inside: ok,
+                    keep: true,
+                    why: String::new(),
+                    warn: String::new(),
+                }));
             }
             _ if !v["id"].is_null() => {
                 o.send.push(json!({"jsonrpc": "2.0", "id": v["id"], "error": {"code": -32601, "message": "not supported"}}))

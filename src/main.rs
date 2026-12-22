@@ -1,6 +1,6 @@
 #![windows_subsystem = "windows"]
 
-use codebug::{store, ui::App};
+use codebug::{remote, store, ui::App};
 use eframe::egui::ViewportBuilder;
 
 /// We draw our own title bar, so ask Windows 11 for the round corners and the shadow it gives other windows.
@@ -23,6 +23,10 @@ fn polish(cc: &eframe::CreationContext) {
 fn polish(_: &eframe::CreationContext) {}
 
 fn main() -> eframe::Result {
+    if std::env::args().nth(1).is_some_and(|a| a == "--tools") {
+        remote::pipe();
+        return Ok(());
+    }
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default();
     let view = ViewportBuilder::default()
         .with_title("CoDebug")

@@ -1,7 +1,7 @@
 //! Draws every screen to shots/*.png, so a change to the UI can be looked at from CI.
 
-use codebug::agent::{Ask, Kind, Status, What};
-use codebug::core::{Item, Mood, Peer, Phase, Sort, State};
+use codebug::agent::{Access, Ask, Kind, Status, What};
+use codebug::core::{Item, Mood, Peer, Phase, Role, Sort, State, Talk};
 use codebug::store::{Cfg, Log, now};
 use codebug::ui::{App, Intro, Relay, Tab};
 use eframe::egui;
@@ -9,7 +9,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
 fn item(mine: bool, sort: Sort, name: &str, text: &str, ok: Option<bool>) -> Item {
-    Item { mine, sort, name: name.into(), text: text.into(), id: String::new(), ok }
+    Item { ok, ..Item::new(mine, sort, name, text) }
 }
 
 fn items() -> Vec<Item> {
@@ -55,7 +55,74 @@ fn live(s: &mut State) {
         detail: "src/config.ts\n-   host: '127.0.0.1',\n+   host: '0.0.0.0',".into(),
         inside: true,
         keep: true,
+        why: String::new(),
+        warn: String::new(),
     }];
+}
+
+/// Sara's agent on Omar's PC, seen from either side.
+fn far(s: &mut State, role: Role) {
+    let lead = role == Role::Lead;
+    let deed = |name: &str, text: &str, why: &str, out: &str, ok| Item {
+        why: why.into(),
+        out: out.into(),
+        ..item(lead, Sort::Step, name, text, ok)
+    };
+    (s.role, s.phase, s.talk, s.up) = (role, Phase::Live, Talk::Check, true);
+    s.path = Some(("Radmin VPN".into(), 48));
+    s.task = "Find out why the game crashes when it starts".into();
+    s.theirs = Some(Access::Ask);
+    let (name, agent) = if lead { ("Omar", "") } else { ("Sara", "Claude") };
+    s.agent = if lead { "Claude".into() } else { String::new() };
+    s.mood = if lead { Mood::Working } else { Mood::Asking };
+    let theirs = if lead { Mood::Asking } else { Mood::Working };
+    s.peer = Some(Peer { name: name.into(), agent: agent.into(), mood: theirs, note: String::new() });
+    let note = if lead { "Omar let your agent in" } else { "Claude, the agent of Sara, can now work on this PC" };
+    s.items = vec![
+        item(true, Sort::Note, "", note, None),
+        deed("Look at the PC", "", "See what kind of PC this is", "System: windows x86_64", Some(true)),
+        deed(
+            "Read a file",
+            "logs/latest.log",
+            "Read the last crash report",
+            "Lines 1 to 40 of 40\nError: port 7777 is already in use",
+            Some(true),
+        ),
+        item(
+            lead,
+            Sort::Agent,
+            "Claude",
+            "The game stops because another program already uses port **7777**. I will look for which one it is.",
+            None,
+        ),
+        item(
+            !lead,
+            Sort::Human,
+            if lead { "Omar to your agent" } else { "Omar" },
+            "It started after I installed the new launcher",
+            None,
+        ),
+        deed(
+            "Run a command",
+            "Get-NetTCPConnection -LocalPort 7777",
+            "Find the program that uses the port",
+            "Exit code 0\nLocalPort OwningProcess\n7777      18244",
+            Some(true),
+        ),
+        deed("Run a command", "Stop-Process -Id 18244", "Close the old copy of the game server", "", None),
+    ];
+    if !lead {
+        s.asks = vec![Ask {
+            id: "1".into(),
+            what: What::Run,
+            title: "Run a command".into(),
+            detail: "Stop-Process -Id 18244".into(),
+            inside: true,
+            keep: true,
+            why: "Close the old copy of the game server".into(),
+            warn: String::new(),
+        }];
+    }
 }
 
 fn shot(name: &str, light: bool, set: impl FnOnce(&mut App)) {
@@ -165,6 +232,45 @@ fn screens() {
     shot("7-history", false, |a| {
         a.log_at = 0;
         a.tab = Tab::History;
+    });
+    let dir = || std::env::temp_dir().join("game-server").to_string_lossy().into_owned();
+    let on = |a: &mut App| {
+        a.cfg.remote = true;
+        a.cfg.share = dir();
+        a.cfg.errand = "Find out why the game crashes when it starts, and fix it.".into();
+    };
+    shot("13-remote", false, on);
+    shot("13-remote-light", true, |a| {
+        on(a);
+        a.cfg.errand.clear();
+    });
+    shot_after("13-remote-menu", false, Some("Friend asks through me"), on);
+    for light in [false, true] {
+        shot(if light { "14-visit-light" } else { "14-visit" }, light, |a| {
+            on(a);
+            a.visit = Some("Sara".into());
+        });
+        shot(if light { "15-lead-light" } else { "15-lead" }, light, |a| {
+            on(a);
+            state(a, |s| far(s, Role::Lead));
+        });
+        shot(if light { "16-guest-light" } else { "16-guest" }, light, |a| {
+            on(a);
+            state(a, |s| far(s, Role::Guest));
+        });
+    }
+    shot_after("16-guest-open", false, Some("Details of Find the program that uses the port"), |a| {
+        on(a);
+        state(a, |s| {
+            far(s, Role::Guest);
+            s.items.truncate(6);
+            (s.asks[0].what, s.asks[0].detail) = (What::Question, "Do you see a window called Launcher in the taskbar?".into());
+            s.asks[0].why = String::new();
+        });
+    });
+    shot("17-remote-invite", false, |a| {
+        on(a);
+        state(a, |s| s.phase = Phase::Inviting { code: "cdr1-".to_owned() + &"IL5k9QzXw7Rr2TnVb8Yp".repeat(9), relay: true })
     });
     shot("8-settings", false, |a| a.tab = Tab::Settings);
     shot("8-settings-light", true, |a| a.tab = Tab::Settings);

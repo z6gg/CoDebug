@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use codebug::agent::{Access, Kind, Reply};
-use codebug::core::{Core, Do, Go, Mood, Phase, Sort, State};
+use codebug::agent::{Access, Kind, Reply, What};
+use codebug::core::{Core, Do, Go, Mood, Phase, Sort, State, Talk};
 use codebug::net::Opts;
 
 fn mock() -> PathBuf {
@@ -28,7 +28,10 @@ async fn until<R>(c: &Core, what: &str, f: impl Fn(&State) -> Option<R>) -> R {
             let s = c.state.lock().unwrap();
             for a in &s.asks {
                 assert!(a.detail.contains("echo hi"), "{a:?}");
-                c.act(Do::Answer(a.id.clone(), Reply::Once));
+                c.act(match a.what {
+                    What::Question => Do::Words(a.id.clone(), "yes it is".into()),
+                    _ => Do::Answer(a.id.clone(), Reply::Once),
+                });
             }
             if let Some(r) = f(&s) {
                 return r;
@@ -111,4 +114,71 @@ async fn bad_code_is_explained() {
     c.act(Do::Join(go(Kind::Claude, Access::Ask, "Bob"), "nonsense".into()));
     let e = until(&c, "error", |s| s.err.clone()).await;
     assert!(e.contains("cd1-"));
+}
+
+/// One agent, working on the PC of someone who has none.
+async fn remote(kind: Kind, lead: Access, guest: Access) {
+    let _ = codebug::remote::program.set(env!("CARGO_BIN_EXE_codebug").into());
+    let rt = tokio::runtime::Handle::current();
+    let new = || Core::new(&rt, Arc::new(|| {}), local, false);
+    let (ann, bob) = (new(), new());
+    let dir = std::env::temp_dir().join(format!("cd-far-{kind:?}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    ann.act(Do::Lead(go(kind, lead, "Ann"), "the port is closed".into(), Talk::Check));
+    let code = until(&ann, "invite", |s| match &s.phase {
+        Phase::Inviting { code, .. } => Some(code.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(codebug::net::read(&code), Some(codebug::net::Code::Help("Ann".into())));
+    // it must not work where someone expects to use their own agent
+    bob.act(Do::Join(go(kind, guest, "Bob"), code.clone()));
+    let e = until(&bob, "refusal", |s| s.err.clone()).await;
+    assert!(e.contains("Remote"), "{e}");
+
+    bob.act(Do::Guest(Go { dir: dir.clone(), exe: PathBuf::new(), ..go(kind, guest, "Bob") }, code));
+    let solved = |s: &State| (s.mood == Mood::Solved).then(|| s.items.clone());
+    let (a, b) = tokio::join!(until(&ann, "ann done", solved), until(&bob, "bob done", solved));
+    for items in [&a, &b] {
+        let steps: Vec<_> = items.iter().filter(|i| i.sort == Sort::Step).collect();
+        assert_eq!(steps.len(), 4, "{steps:#?}");
+        let may = guest != Access::Read;
+        assert_eq!(steps.iter().map(|i| i.ok).collect::<Vec<_>>(), [Some(true), Some(may), Some(may), Some(true)], "{steps:#?}");
+        assert_eq!(steps[1].why, "to see if commands work");
+        assert_eq!(steps[1].out.contains("Exit code 0\nhi"), may, "{}", steps[1].out);
+        assert!(steps[3].out.contains("yes it is"));
+        assert_eq!(items.iter().filter(|i| i.sort == Sort::Agent).count(), 1);
+    }
+    let made = std::fs::read_to_string(dir.join("made.txt")).ok();
+    assert_eq!(made.as_deref(), (guest != Access::Read).then_some("echo hi"));
+
+    // what bob asks for waits for ann, and she sees it was his
+    bob.act(Do::Tell("echo hi once more".into()));
+    let twice = |s: &State| (s.items.iter().filter(|i| i.sort == Sort::Agent).count() == 2).then_some(());
+    tokio::join!(until(&ann, "second round", twice), until(&bob, "second round there", twice));
+    let said = until(&ann, "his words", |s| s.items.iter().find(|i| i.sort == Sort::Human).cloned()).await;
+    assert!(!said.mine && said.text == "echo hi once more");
+
+    bob.act(Do::Pause(true));
+    until(&ann, "hold", |s| s.held.then_some(())).await;
+    bob.act(Do::Pause(false));
+    until(&ann, "release", |s| (!s.held).then_some(())).await;
+    bob.act(Do::End);
+    until(&ann, "goodbye", |s| (s.phase == Phase::Ended).then_some(())).await;
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_helps_someone_without_an_agent() {
+    remote(Kind::Claude, Access::Edit, Access::Ask).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_asks_its_own_user_too() {
+    remote(Kind::Codex, Access::Ask, Access::Edit).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn antigravity_may_only_look() {
+    remote(Kind::Antigravity, Access::Edit, Access::Read).await;
 }

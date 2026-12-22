@@ -6,7 +6,7 @@ use egui_phosphor::regular as ic;
 use super::motion::{leap, swap};
 use super::parts::{cut, mix, spinner};
 use super::theme::{Pal, bold, med, reg};
-use crate::core::{Mood, Phase, State};
+use crate::core::{Mood, Phase, Role, State};
 
 pub const flight: f64 = 0.9;
 
@@ -24,15 +24,39 @@ pub fn mood_text(agent: &str, m: Mood, note: &str) -> String {
     }
 }
 
+/// What goes on at both ends while they are connected.
+fn words(st: &State) -> (String, String) {
+    let q = st.peer.clone().unwrap_or_default();
+    match st.role {
+        Role::Pair => (mood_text(&st.agent, st.mood, ""), mood_text(&q.agent, q.mood, &q.note)),
+        Role::Lead => {
+            let theirs = match q.mood {
+                Mood::Asking => format!("Waiting for {}'s answer", q.name),
+                Mood::Paused => format!("{} paused it", q.name),
+                _ => "Your agent works here".into(),
+            };
+            (mood_text(&st.agent, st.mood, ""), theirs)
+        }
+        Role::Guest => {
+            let mine = match st.mood {
+                Mood::Asking => "Waiting for your answer".into(),
+                Mood::Paused => "You paused it".into(),
+                _ => format!("{} works here", q.agent),
+            };
+            (mine, mood_text(&q.agent, q.mood, &q.note))
+        }
+    }
+}
+
 pub fn show(ui: &mut Ui, p: &Pal, st: &State, ready: &str, pulses: &[(f64, bool)], still: bool) {
     let r = ui.max_rect();
     let (now, y) = (ui.input(|i| i.time), r.center().y);
     let live = st.phase == Phase::Live;
     let paint = ui.painter().clone();
 
-    let mine = if live { mood_text(&st.agent, st.mood, "") } else { ready.into() };
+    let mine = if live { words(st).0 } else { ready.into() };
     let (name, theirs) = match (&st.peer, &st.phase) {
-        (Some(q), Phase::Live) if st.up => (format!("{}'s PC", q.name), mood_text(&q.agent, q.mood, &q.note)),
+        (Some(q), Phase::Live) if st.up => (format!("{}'s PC", q.name), words(st).1),
         (Some(q), Phase::Live) => (format!("{}'s PC", q.name), "Offline".into()),
         (Some(q), _) => (format!("{}'s PC", q.name), "Session ended".into()),
         (_, Phase::Opening | Phase::Inviting { .. }) => ("Friend's PC".into(), "Not here yet".into()),
@@ -123,9 +147,9 @@ pub fn card(ui: &mut Ui, p: &Pal, st: &State, pulses: &[(f64, bool)], still: boo
     let paint = ui.painter().clone();
     let live = st.phase == Phase::Live;
     let peer = st.peer.clone().unwrap_or_default();
-    let mine = if live { mood_text(&st.agent, st.mood, "") } else { "Session ended".into() };
+    let mine = if live { words(st).0 } else { "Session ended".into() };
     let theirs = match (live, st.up) {
-        (true, true) => mood_text(&peer.agent, peer.mood, &peer.note),
+        (true, true) => words(st).1,
         (true, false) => "Offline".into(),
         _ => "Session ended".into(),
     };

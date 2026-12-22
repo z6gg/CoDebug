@@ -5,6 +5,7 @@ pub mod core;
 pub mod net;
 pub mod notify;
 pub mod proc;
+pub mod remote;
 pub mod snap;
 pub mod store;
 pub mod ui;

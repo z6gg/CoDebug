@@ -1,0 +1,297 @@
+//! The Remote tab: our agent on a friend's PC, or a friend's agent on this one.
+
+use eframe::egui::{self, Align, Frame, Layout, RichText, ScrollArea, Stroke, TextEdit, Ui};
+use egui_phosphor::regular as ic;
+
+use super::App;
+use super::motion::{arrive, grow};
+use super::parts::{Look, btn, btn_on, chip, column, composer, cut, edit, menu, pick, say};
+use super::setup::{self, Card};
+use super::theme::{Pal, bold, med, reg};
+use crate::agent::{Access, Status};
+use crate::core::{Do, Go, Mood, Phase, Role, Talk};
+
+const ideas: [&str; 5] = [
+    "Something to fix, set up or find out on their PC",
+    "Find out why the game crashes when it starts",
+    "Install what the project needs and get it running",
+    "See why the build fails only on their PC",
+    "Free the port that something else is using",
+];
+
+/// What a friend's agent may do here.
+pub const lets: [(Access, &str, &str); 3] = [
+    (Access::Read, "Look only", "It reads files in the folder and changes nothing"),
+    (Access::Ask, "Ask me each time", "You say yes to every change and every command"),
+    (Access::Edit, "Free access", "It works by itself and asks only for risky things"),
+];
+
+const leads: [(Access, &str, &str); 2] = [
+    (Access::Edit, "Works by itself", "Your friend's own rules still apply on their PC"),
+    (Access::Ask, "Asks me first", "You approve each change and command before it is sent to them"),
+];
+
+const talks: [(Talk, &str, &str); 3] = [
+    (Talk::No, "Only I tell it what to do", "Your friend watches, and can write to you"),
+    (Talk::Check, "Friend asks through me", "What they ask your agent for waits for your yes"),
+    (Talk::Free, "Friend can ask too", "What they write goes straight to your agent"),
+];
+
+impl App {
+    /// This PC is the one being worked on.
+    pub fn guest(&self) -> bool {
+        let s = self.core.state.lock().unwrap();
+        s.role == Role::Guest && matches!(s.phase, Phase::Live | Phase::Ended)
+    }
+
+    /// The pages about a folder on this PC have something to show.
+    pub fn local(&self) -> bool {
+        !self.cfg.remote || self.guest()
+    }
+
+    /// Changes between the two tabs, unless a session is open.
+    pub fn set_remote(&mut self, on: bool, now: f64) {
+        let phase = self.core.state.lock().unwrap().phase.clone();
+        match phase {
+            Phase::Idle => {}
+            Phase::Ended => self.core.act(Do::Reset),
+            _ => return self.tell("End this session first", now),
+        }
+        self.cfg.remote = on;
+        self.visit = None;
+        self.go_to(super::Tab::Session, now);
+    }
+
+    pub fn far_home(&mut self, ui: &mut Ui, p: &Pal) {
+        if let Some(name) = self.visit.clone() {
+            return self.visit_page(ui, p, &name);
+        }
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.add_space(((ui.available_height() - 470.0) * 0.45).max(28.0));
+            Frame::new().inner_margin(egui::Margin::symmetric(24, 0)).show(ui, |ui| {
+                column(ui, 700.0, |ui| {
+                    arrive(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            say(ui, "What should your agent do on their PC?", bold(28.0), p.text);
+                            let sub = "Your friend needs no agent. They see every step and can stop it at any time.";
+                            say(ui, sub, reg(14.5), p.muted);
+                        });
+                    });
+                    ui.add_space(18.0);
+                    arrive(ui, |ui| self.lead_form(ui, p));
+                    ui.add_space(32.0);
+                    arrive(ui, |ui| self.join_form(ui, p));
+                    ui.add_space(18.0);
+                    arrive(ui, |ui| self.reach(ui, p));
+                });
+            });
+        });
+    }
+
+    fn lead_form(&mut self, ui: &mut Ui, p: &Pal) {
+        self.trouble(ui, p);
+        let id = egui::Id::unique("errand");
+        let why = if self.agent_status(self.cfg.kind) != Status::Ready {
+            Some("Your agent has to be ready first")
+        } else if self.cfg.errand.trim().is_empty() {
+            Some("Say what your agent should do first")
+        } else {
+            None
+        };
+        composer(ui, p, id, 1.0, |ui| {
+            let e = edit(TextEdit::multiline(&mut self.cfg.errand), p, "");
+            let e = e.frame(Frame::NONE.inner_margin(egui::Margin::symmetric(6, 6)));
+            let out = e.id(id).desired_rows(3).desired_width(f32::INFINITY).show(ui);
+            ui.ctx().accesskit_node_builder(id, |b| b.set_label("What to do on their PC"));
+            if self.cfg.errand.is_empty() {
+                self.idea(ui, p, out.galley_pos, &ideas);
+            }
+            ui.horizontal(|ui| {
+                self.agent_menu(ui, p);
+                self.lead_menu(ui, p);
+                self.talk_menu(ui, p);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let b = btn_on(ui, p, Look::Main, "", "Create invite", why.is_none());
+                    let hit = b.clicked();
+                    self.eager = why.is_none() && b.hovered();
+                    if let Some(w) = why {
+                        b.on_hover_text(w);
+                    }
+                    if hit && let Some(exe) = self.cfg.kind.find() {
+                        let g = Go { exe, access: self.cfg.lead, ..self.go_far() };
+                        self.core.act(Do::Lead(g, self.cfg.errand.trim().into(), self.cfg.talk));
+                    }
+                });
+            });
+        });
+        grow(ui, egui::Id::unique("start-help"), p.still, |ui| self.agent_help(ui, p));
+    }
+
+    fn go_far(&self) -> Go {
+        let k = self.cfg.kind;
+        Go {
+            kind: k,
+            exe: Default::default(),
+            dir: self.folder().unwrap_or_default(),
+            access: self.cfg.guest,
+            model: self.cfg.models[k as usize].trim().into(),
+            name: self.cfg.name.trim().into(),
+            cap: 0,
+            keep: self.cfg.keep,
+        }
+    }
+
+    pub fn lead_menu(&mut self, ui: &mut Ui, p: &Pal) {
+        let at = leads.iter().position(|l| l.0 == self.cfg.lead).unwrap_or(0);
+        let c = chip(ui, p, ic::LOCK_SIMPLE, leads[at].1, true);
+        menu(ui, &c, |ui| {
+            for (a, name, hint) in leads {
+                if pick(ui, p, 450.0, name, hint, a == leads[at].0) {
+                    self.cfg.lead = a;
+                    self.core.act(Do::Access(a));
+                }
+            }
+        });
+    }
+
+    pub fn talk_menu(&mut self, ui: &mut Ui, p: &Pal) {
+        let c = chip(ui, p, ic::CHAT_CIRCLE_DOTS, talks[self.cfg.talk as usize].1, true);
+        menu(ui, &c, |ui| {
+            for (t, name, hint) in talks {
+                if pick(ui, p, 400.0, name, hint, t == self.cfg.talk) {
+                    self.cfg.talk = t;
+                    self.core.act(Do::Talk(t));
+                }
+            }
+        });
+    }
+
+    pub fn guest_menu(&mut self, ui: &mut Ui, p: &Pal) {
+        let c = chip(ui, p, ic::LOCK_SIMPLE, lets[self.cfg.guest as usize].1, true);
+        menu(ui, &c, |ui| {
+            for (a, name, hint) in lets {
+                if pick(ui, p, 400.0, name, hint, a == self.cfg.guest) {
+                    self.cfg.guest = a;
+                    self.core.act(Do::Access(a));
+                }
+            }
+        });
+    }
+
+    /// Before anyone gets in: who it is, where they may go and what they may do.
+    fn visit_page(&mut self, ui: &mut Ui, p: &Pal, name: &str) {
+        let (mut yes, mut no) = (false, false);
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.add_space(((ui.available_height() - 610.0) * 0.45).max(20.0));
+            Frame::new().inner_margin(egui::Margin::symmetric(24, 0)).show(ui, |ui| {
+                column(ui, 760.0, |ui| {
+                    arrive(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            say(ui, &format!("Let {name}'s agent work on this PC?"), bold(26.0), p.text);
+                            let sub = "Only go on if you know who sent you this code. Anyone can write any name in it.";
+                            say(ui, sub, reg(14.5), p.muted);
+                        });
+                    });
+                    ui.add_space(14.0);
+                    arrive(ui, |ui| {
+                        let w = ((ui.available_width() - 28.0) / 3.0).min(256.0);
+                        let now = ui.input(|i| i.time);
+                        let age = if p.still { 9.0 } else { (now - self.tab_at) as f32 };
+                        let t = if p.still { 1.9 } else { now as f32 };
+                        setup::row(ui, 3, w, |ui, n| {
+                            let (a, name, hint) = lets[n];
+                            let c = Card { name, hint, on: Some(self.cfg.guest == a), wide: w, age: age - n as f32 * 0.09 };
+                            if setup::show(ui, p, c, |paint, r| [setup::reads, setup::asks, setup::writes][n](paint, r, p, t)) {
+                                self.cfg.guest = a;
+                            }
+                        });
+                    });
+                    ui.add_space(10.0);
+                    arrive(ui, |ui| {
+                        let f = Frame::new().fill(p.panel).stroke(Stroke::new(1.0, p.line)).corner_radius(14);
+                        f.inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.spacing_mut().item_spacing.y = 7.0;
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(ic::FOLDER).font(reg(16.0)).color(p.you));
+                                say(ui, "It works in this folder", med(14.0), p.text);
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let have = self.folder().is_some();
+                                    let word = if have { "Change" } else { "Choose folder" };
+                                    if btn(ui, p, if have { Look::Quiet } else { Look::Plain }, "", word).clicked() {
+                                        self.choose_folder();
+                                    }
+                                    if have {
+                                        let r = ui.available_rect_before_wrap();
+                                        let at = egui::pos2(r.left() + 6.0, r.center().y);
+                                        cut(ui.painter(), at, r.width() - 12.0, &self.cfg.share, reg(13.0), p.muted);
+                                    }
+                                });
+                            });
+                            for (pic, s) in [
+                                (ic::EYE, "You see every step while it happens, and can pause or end it at any time."),
+                                (
+                                    ic::SHIELD_CHECK,
+                                    "Files outside the folder, and files that can hold passwords, always ask you first.",
+                                ),
+                                (ic::WARNING, "A command can do whatever you can do on this PC, so read it before you say yes."),
+                            ] {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(pic).font(reg(16.0)).color(p.muted));
+                                    say(ui, s, reg(13.5), p.muted);
+                                });
+                            }
+                        });
+                    });
+                    ui.add_space(14.0);
+                    arrive(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let b = btn_on(ui, p, Look::Main, ic::CHECK, "Allow and connect", self.folder().is_some());
+                            yes = b.clicked();
+                            if self.folder().is_none() {
+                                b.on_hover_text("Choose the folder first");
+                            }
+                            no = btn(ui, p, Look::Quiet, "", "Cancel").clicked();
+                        });
+                    });
+                    ui.add_space(20.0);
+                });
+            });
+        });
+        if yes && self.folder().is_some() {
+            self.core.act(Do::Guest(self.go_far(), std::mem::take(&mut self.code_in)));
+        }
+        if yes || no {
+            self.visit = None;
+            self.code_in.clear();
+        }
+    }
+
+    /// Always on top while someone's agent can work here.
+    pub fn guest_bar(&mut self, ui: &mut Ui, p: &Pal, agent: &str, friend: &str, mood: Mood) {
+        let paused = mood == Mood::Paused;
+        Frame::new().fill(p.you_dim).corner_radius(14).inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.set_min_height(34.0);
+                ui.label(RichText::new(ic::DESKTOP).font(reg(18.0)).color(p.you));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if btn(ui, p, Look::Bad, "", "Stop it now").clicked() {
+                        self.core.act(Do::End);
+                    }
+                    let (pic, word) = if paused { (ic::PLAY, "Let it go on") } else { (ic::PAUSE, "Hold it") };
+                    if btn(ui, p, Look::Plain, pic, word).clicked() {
+                        self.core.act(Do::Pause(!paused));
+                    }
+                    let s = if paused {
+                        format!("{agent} is on hold and can't do anything here")
+                    } else {
+                        format!("{agent}, {friend}'s agent, can work on this PC")
+                    };
+                    let r = ui.available_rect_before_wrap();
+                    cut(ui.painter(), egui::pos2(r.left() + 4.0, r.center().y), r.width() - 8.0, &s, med(14.0), p.text);
+                });
+            });
+        });
+    }
+}

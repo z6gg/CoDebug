@@ -8,17 +8,29 @@ use super::motion::{grow, land, swap};
 use super::parts::{self, Look, btn, column, composer, icon_btn, nav, round, say, seg, shimmer};
 use super::theme::{Pal, bold, med, mono, reg};
 use super::{App, Tab, text, wire};
-use crate::agent::{Ask, Reply};
-use crate::core::{Do, Item, Mood, Phase, Sort};
+use crate::agent::{Access, Ask, Reply, What};
+use crate::core::{Do, Item, Mood, Phase, Role, Sort, Talk};
 
 const wide: f32 = 760.0;
 
 impl App {
     pub fn session_page(&mut self, ui: &mut Ui, p: &Pal, now: f64) {
         let shared = self.core.state.clone();
-        let (live, mood, count, cap, asks, agent) = {
+        let (live, mood, count, cap, asks, role) = {
             let s = shared.lock().unwrap();
-            (s.phase == Phase::Live, s.mood, s.count, s.cap, s.asks.clone(), s.agent.clone())
+            (s.phase == Phase::Live, s.mood, s.count, s.cap, s.asks.clone(), s.role)
+        };
+        // whoever has the agent, its name and what it is up to
+        let (agent, friend, busy, theirs) = {
+            let s = shared.lock().unwrap();
+            let q = s.peer.clone().unwrap_or_default();
+            let (a, m) = if role == Role::Guest { (q.agent.clone(), q.mood) } else { (s.agent.clone(), s.mood) };
+            (
+                a,
+                q.name,
+                m == Mood::Working && (role != Role::Guest || s.asks.is_empty() && mood != Mood::Paused),
+                (q.mood, s.theirs, s.held),
+            )
         };
         // the link card needs room, a narrow window has the same facts in the title bar
         if ui.available_width() > 860.0 {
@@ -42,8 +54,22 @@ impl App {
                                 1 => "1 file changed".to_owned(),
                                 n => format!("{n} files changed"),
                             };
+                            if role == Role::Lead {
+                                let word = match theirs.1 {
+                                    Some(Access::Read) => "It may only look around there",
+                                    Some(Access::Ask) => "Your friend approves every change",
+                                    Some(Access::Edit) => "Your friend gave it free access",
+                                    None => "",
+                                };
+                                say(ui, word, reg(12.5), p.faint);
+                                return;
+                            }
                             if nav(ui, p, ic::GIT_DIFF, &s, "", false, false) {
                                 (self.tab, self.tab_at) = (Tab::Changes, now);
+                            }
+                            if role == Role::Guest {
+                                say(ui, "There you can also undo them", reg(12.5), p.faint);
+                                return;
                             }
                             let cap = if cap == 0 { ic::INFINITY.to_owned() } else { cap.to_string() };
                             say(ui, &format!("{count} of {cap} messages used"), reg(12.5), p.faint);
@@ -63,12 +89,12 @@ impl App {
                         grow(ui, egui::Id::unique("asks"), p.still, |ui| {
                             swap(ui, egui::Id::unique("asks-part"), part, 12.0, p.still, |ui| {
                                 for a in asks.iter().take(2) {
-                                    self.approval(ui, p, a, &agent);
+                                    self.approval(ui, p, a, &agent, &friend, role);
                                 }
-                                self.banner(ui, p, mood, &agent);
+                                self.banner(ui, p, mood, &agent, &friend, (role, theirs.2));
                             });
                         });
-                        self.write_box(ui, p, mood, &agent);
+                        self.write_box(ui, p, mood, &agent, &friend, role);
                     } else {
                         ui.horizontal(|ui| {
                             say(ui, "This session has ended. It is saved in the sidebar.", reg(14.0), p.muted);
@@ -81,6 +107,13 @@ impl App {
                     }
                 });
             });
+        if live && role == Role::Guest {
+            Panel::top("guest")
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(Frame::new().inner_margin(egui::Margin { left: 24, right: 24, top: 16, bottom: 0 }))
+                .show(ui, |ui| column(ui, wide, |ui| self.guest_bar(ui, p, &agent, &friend, mood)));
+        }
         egui::CentralPanel::no_frame().show(ui, |ui| {
             ScrollArea::vertical().auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
                 Frame::new().inner_margin(egui::Margin { left: 24, right: 24, top: 24, bottom: 12 }).show(ui, |ui| {
@@ -103,14 +136,17 @@ impl App {
                         }
                         if !st.draft.trim().is_empty() {
                             let name = format!("{agent} is writing");
-                            let i =
-                                Item { mine: true, sort: Sort::Agent, name, text: st.draft.clone(), id: String::new(), ok: None };
+                            let i = Item::new(true, Sort::Agent, &name, &st.draft);
                             parts::item(ui, p, usize::MAX, &i, 0.75, self.cfg.still);
                         }
-                        let busy = live && mood == Mood::Working && st.draft.trim().is_empty();
+                        let busy = live && busy && st.draft.trim().is_empty();
+                        let word = match theirs.0 {
+                            Mood::Asking if role == Role::Lead => format!("Waiting for {friend}'s answer"),
+                            _ => format!("{agent} is working"),
+                        };
                         grow(ui, egui::Id::unique("busy"), p.still, |ui| {
                             if busy {
-                                shimmer(ui, p, &format!("{agent} is working"), med(13.5), wide);
+                                shimmer(ui, p, &word, med(13.5), wide);
                             }
                         });
                         if moving {
@@ -122,7 +158,10 @@ impl App {
         });
     }
 
-    fn approval(&mut self, ui: &mut Ui, p: &Pal, a: &Ask, agent: &str) {
+    fn approval(&mut self, ui: &mut Ui, p: &Pal, a: &Ask, agent: &str, friend: &str, role: Role) {
+        let asked = a.what == What::Question;
+        // the friend wants to tell our agent something
+        let pass = role == Role::Lead && a.what == What::Other;
         ui.scope(|ui| {
             let res = Frame::new()
                 .fill(p.panel)
@@ -134,8 +173,18 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(ic::SHIELD_CHECK).font(reg(18.0)).color(p.you));
                         let what = a.title[..1].to_lowercase() + &a.title[1..];
-                        say(ui, &format!("{agent} wants to {what}"), bold(15.0), p.text);
+                        let word = match role {
+                            _ if asked => format!("{agent} has a question for you"),
+                            _ if pass => format!("{friend} wants to tell {agent}"),
+                            Role::Lead => format!("{agent} wants to {what} on {friend}'s PC"),
+                            Role::Guest => format!("{agent} wants to {what} on this PC"),
+                            Role::Pair => format!("{agent} wants to {what}"),
+                        };
+                        say(ui, &word, bold(15.0), p.text);
                     });
+                    if !a.why.is_empty() {
+                        say(ui, &format!("Reason: {}", a.why), reg(14.0), p.muted);
+                    }
                     Frame::new().fill(p.bg).corner_radius(10).inner_margin(12).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ScrollArea::vertical().id_salt(&a.id).max_height(150.0).show(ui, |ui| {
@@ -147,13 +196,35 @@ impl App {
                                     Some(b'-') => p.bad,
                                     _ => p.text,
                                 };
-                                say(ui, l, mono(13.0), c);
+                                say(ui, l, if asked || pass { reg(14.0) } else { mono(13.0) }, c);
                             }
                         });
                     });
+                    if !a.warn.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(ic::WARNING).font(reg(16.0)).color(p.bad));
+                            say(ui, &a.warn, reg(13.5), p.bad);
+                        });
+                    }
+                    if asked {
+                        ui.horizontal(|ui| {
+                            let w = (ui.available_width() - 170.0).max(120.0);
+                            let r = parts::field(ui, p, "answer", &mut self.answer, "Your answer", w);
+                            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                            let full = !self.answer.trim().is_empty();
+                            if (parts::btn_on(ui, p, Look::Main, "", "Answer", full).clicked() || enter) && full {
+                                let t = std::mem::take(&mut self.answer).trim().to_owned();
+                                self.core.act(Do::Words(a.id.clone(), t));
+                            }
+                            if btn(ui, p, Look::Quiet, "", "Skip").clicked() {
+                                self.core.act(Do::Answer(a.id.clone(), Reply::Deny));
+                            }
+                        });
+                        return;
+                    }
                     ui.horizontal(|ui| {
                         let mut r = None;
-                        if btn(ui, p, Look::Main, ic::CHECK, "Allow once").clicked() {
+                        if btn(ui, p, Look::Main, ic::CHECK, if pass { "Pass it on" } else { "Allow once" }).clicked() {
                             r = Some(Reply::Once);
                         }
                         if a.keep && btn(ui, p, Look::Plain, "", "Allow for this session").clicked() {
@@ -172,8 +243,12 @@ impl App {
     }
 
     /// Says why nothing is happening, with the one button that gets it going again.
-    fn banner(&mut self, ui: &mut Ui, p: &Pal, mood: Mood, agent: &str) {
+    fn banner(&mut self, ui: &mut Ui, p: &Pal, mood: Mood, agent: &str, friend: &str, (role, held): (Role, bool)) {
         let (text, act, icon) = match mood {
+            _ if held => (format!("{friend} put {agent} on hold. It goes on when they let it."), None, ic::HAND_PALM),
+            Mood::Solved if role == Role::Guest => {
+                (format!("{agent} says it is done. Changes shows what it did to your files."), None, ic::CHECK)
+            }
             Mood::Limit => (
                 "The agents reached your message limit.".to_owned(),
                 Some((format!("Allow {} more", self.cfg.more), Do::More(self.cfg.more))),
@@ -208,7 +283,11 @@ impl App {
         });
     }
 
-    fn write_box(&mut self, ui: &mut Ui, p: &Pal, mood: Mood, agent: &str) {
+    fn write_box(&mut self, ui: &mut Ui, p: &Pal, mood: Mood, agent: &str, friend: &str, role: Role) {
+        let guest = role == Role::Guest;
+        let talk = self.core.state.lock().unwrap().talk;
+        // the owner of the agent decides who may talk to it
+        let to_friend = self.to_friend || guest && talk == Talk::No;
         let id = egui::Id::unique("words");
         composer(ui, p, id, 0.0, |ui| {
             // grows with the text up to about five lines, going by its height in the last frame
@@ -216,7 +295,12 @@ impl App {
             let tall = ui.data(|d| d.get_temp(tid)).unwrap_or(34.0_f32).clamp(34.0, 124.0);
             let mut go = false;
             ScrollArea::vertical().max_height(tall).min_scrolled_height(tall).show(ui, |ui| {
-                let hint = if self.to_friend { "Write to your friend".to_owned() } else { format!("Tell {agent} something") };
+                let hint = match talk {
+                    _ if to_friend && guest => format!("Write to {friend}"),
+                    _ if to_friend => "Write to your friend".to_owned(),
+                    Talk::Check if guest => format!("Ask {agent} for something, {friend} passes it on"),
+                    _ => format!("Tell {agent} something"),
+                };
                 let newline = KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter);
                 let e = parts::edit(TextEdit::multiline(&mut self.words), p, &hint)
                     .frame(Frame::NONE.inner_margin(egui::Margin::symmetric(6, 6)));
@@ -225,16 +309,28 @@ impl App {
                 go = r.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
             });
             ui.horizontal(|ui| {
-                if let Some(n) = seg(ui, p, "to", &["My agent", "Friend"], self.to_friend as usize) {
+                let names = if guest { [agent, friend] } else { ["My agent", "Friend"] };
+                if !(guest && talk == Talk::No)
+                    && let Some(n) = seg(ui, p, "to", &names, to_friend as usize)
+                {
                     self.to_friend = n == 1;
                     ui.memory_mut(|m| m.request_focus(id));
                 }
-                self.access_menu(ui, p);
+                match role {
+                    Role::Pair => self.access_menu(ui, p),
+                    Role::Guest => self.guest_menu(ui, p),
+                    Role::Lead => {
+                        self.lead_menu(ui, p);
+                        self.talk_menu(ui, p);
+                    }
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let full = !self.words.trim().is_empty();
                     go |= round(ui, p, ic::ARROW_UP, "Send", full).clicked();
                     ui.add_space(4.0);
-                    if mood == Mood::Paused {
+                    if guest {
+                        // the bar on top has it
+                    } else if mood == Mood::Paused {
                         if icon_btn(ui, p, ic::PLAY, "Resume").clicked() {
                             self.core.act(Do::Pause(false));
                         }
@@ -244,7 +340,7 @@ impl App {
                     }
                     if go && full {
                         let t = std::mem::take(&mut self.words).trim().to_owned();
-                        self.core.act(if self.to_friend { Do::Chat(t) } else { Do::Tell(t) });
+                        self.core.act(if to_friend { Do::Chat(t) } else { Do::Tell(t) });
                         ui.memory_mut(|m| m.request_focus(id));
                     }
                 });

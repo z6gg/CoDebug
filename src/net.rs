@@ -14,10 +14,12 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::timeout;
 
-use crate::core::Mood;
+use crate::agent::Access;
+use crate::core::{Mood, Talk};
+use crate::remote::Act;
 
 const alpn: &[u8] = b"codebug/1";
-const version: u16 = 1;
+const version: u16 = 2;
 const max_frame: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
@@ -40,10 +42,40 @@ pub struct Me {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Body {
-    Agent { text: String, end: bool },
+    Agent {
+        text: String,
+        end: bool,
+    },
     Human(String),
-    State { mood: Mood, note: String },
+    State {
+        mood: Mood,
+        note: String,
+    },
     Bye,
+    // the rest is for one agent working on the other PC
+    Want {
+        id: u64,
+        why: String,
+        act: Act,
+    },
+    Got {
+        id: u64,
+        ok: bool,
+        text: String,
+    },
+    Part {
+        id: u64,
+        text: String,
+    },
+    /// stop everything that is still going
+    Halt,
+    /// for the agent, from the person at that PC
+    Say(String),
+    Note(String),
+    Rules {
+        access: Option<Access>,
+        talk: Option<Talk>,
+    },
 }
 
 #[derive(Debug)]
@@ -76,16 +108,32 @@ struct Invite {
     addrs: Vec<SocketAddr>,
 }
 
+/// What a code is for, as far as it says so itself.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Code {
+    Pair,
+    /// someone's agent wants to work on this PC
+    Help(String),
+}
+
 impl Invite {
-    fn encode(&self) -> String {
-        format!("cd1-{}", BASE64URL_NOPAD.encode(&postcard::to_allocvec(self).unwrap_or_default()))
+    fn encode(&self, help: Option<&str>) -> String {
+        let raw = |v: Result<Vec<u8>, _>| BASE64URL_NOPAD.encode(&v.unwrap_or_default());
+        match help {
+            Some(name) => format!("cdr1-{}", raw(postcard::to_allocvec(&(self, name)))),
+            None => format!("cd1-{}", raw(postcard::to_allocvec(self))),
+        }
     }
 
-    fn parse(s: &str) -> Option<Self> {
+    fn parse(s: &str) -> Option<(Self, Code)> {
         // chat apps like to add line breaks and quotes
         let s: String = s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
-        let raw = BASE64URL_NOPAD.decode(s.strip_prefix("cd1-")?.as_bytes()).ok()?;
-        postcard::from_bytes(&raw).ok()
+        let raw = |s: &str| BASE64URL_NOPAD.decode(s.as_bytes()).ok();
+        if let Some(s) = s.strip_prefix("cdr1-") {
+            let (i, name): (Self, String) = postcard::from_bytes(&raw(s)?).ok()?;
+            return Some((i, Code::Help(name.chars().filter(|c| !c.is_control()).take(40).collect())));
+        }
+        Some((postcard::from_bytes(&raw(s.strip_prefix("cd1-")?)?).ok()?, Code::Pair))
     }
 
     fn addr(&self) -> Option<EndpointAddr> {
@@ -100,8 +148,8 @@ impl Invite {
     }
 }
 
-pub fn valid(code: &str) -> bool {
-    Invite::parse(code).is_some()
+pub fn read(code: &str) -> Option<Code> {
+    Invite::parse(code).map(|c| c.1)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -136,7 +184,7 @@ struct Carry {
 
 impl Carry {
     fn frame(&mut self, b: Body) -> Frame {
-        if matches!(b, Body::State { .. } | Body::Bye) {
+        if matches!(b, Body::State { .. } | Body::Part { .. } | Body::Bye) {
             return Frame { seq: 0, ack: self.seen, body: Some(b) };
         }
         self.last += 1;
@@ -328,11 +376,19 @@ where
     Link { tx }
 }
 
-pub fn host(me: Me, task: String, o: Opts, ev: UnboundedSender<Ev>) -> Link {
-    start(move |out, ev| serve(me, task, o, out, ev), ev)
+/// `help` is for a code that lets our agent work on the PC of whoever joins.
+pub fn host(me: Me, task: String, help: bool, o: Opts, ev: UnboundedSender<Ev>) -> Link {
+    start(move |out, ev| serve(me, task, help, o, out, ev), ev)
 }
 
-async fn serve(me: Me, task: String, o: Opts, mut out: UnboundedReceiver<Body>, ev: UnboundedSender<Ev>) -> Result<(), String> {
+async fn serve(
+    me: Me,
+    task: String,
+    help: bool,
+    o: Opts,
+    mut out: UnboundedReceiver<Body>,
+    ev: UnboundedSender<Ev>,
+) -> Result<(), String> {
     let ep = bind(o).await?;
     let relay = o.relay && timeout(Duration::from_secs(12), ep.online()).await.is_ok();
     let here = ep.addr();
@@ -349,7 +405,7 @@ async fn serve(me: Me, task: String, o: Opts, mut out: UnboundedReceiver<Body>, 
     let mut key = [0u8; 16];
     key.copy_from_slice(&SecretKey::generate().to_bytes()[..16]);
     let invite = Invite { id: *ep.id().as_bytes(), key, relay: here.relay_urls().next().map(|r| r.to_string()), addrs };
-    let _ = ev.send(Ev::Code { code: invite.encode(), relay });
+    let _ = ev.send(Ev::Code { code: invite.encode(help.then_some(me.name.as_str())), relay });
 
     let mut guest: Option<EndpointId> = None;
     let mut carry = Carry::default();
@@ -400,7 +456,7 @@ async fn serve(me: Me, task: String, o: Opts, mut out: UnboundedReceiver<Body>, 
 }
 
 pub fn join(me: Me, code: &str, o: Opts, ev: UnboundedSender<Ev>) -> Option<Link> {
-    let i = Invite::parse(code)?;
+    let (i, _) = Invite::parse(code)?;
     let a = i.addr()?;
     Some(start(move |out, ev| visit(me, i.key, a, o, out, ev), ev))
 }
@@ -473,12 +529,14 @@ mod tests {
             relay: Some("https://euc1-1.relay.n0.iroh.link./".into()),
             addrs: vec!["26.1.2.3:4000".parse().unwrap()],
         };
-        let c = i.encode();
-        let messy = format!("\"{}\n{}\" ", &c[..40], &c[40..]);
-        let back = Invite::parse(&messy).unwrap();
-        assert_eq!((back.id, back.key, back.addrs.len()), (i.id, i.key, 1));
-        assert!(back.addr().is_some());
-        assert!(!valid("hello") && !valid("cd1-abc"));
+        for (help, kind) in [(None, Code::Pair), (Some("Omar"), Code::Help("Omar".into()))] {
+            let c = i.encode(help);
+            let messy = format!("\"{}\n{}\" ", &c[..40], &c[40..]);
+            let (back, what) = Invite::parse(&messy).unwrap();
+            assert_eq!((back.id, back.key, back.addrs.len(), what), (i.id, i.key, 1, kind));
+            assert!(back.addr().is_some());
+        }
+        assert!(["hello", "cd1-abc", "cdr1-abc"].iter().all(|c| read(c).is_none()));
     }
 
     #[test]

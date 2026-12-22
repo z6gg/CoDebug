@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::{Access, Kind};
-use crate::core::Item;
+use crate::core::{Item, Talk};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -16,6 +16,15 @@ pub struct Cfg {
     pub dir: String,
     pub task: String,
     pub access: Access,
+    /// the Remote tab is open instead of Together
+    pub remote: bool,
+    /// there: what our agent should do, if it asks us before it acts, and if the friend may tell it things
+    pub errand: String,
+    pub lead: Access,
+    pub talk: Talk,
+    /// and when a friend's agent works here: in which folder, and what it may do
+    pub share: String,
+    pub guest: Access,
     /// how many messages the agents may send before they check with you, unless `endless`
     pub cap: u32,
     pub endless: bool,
@@ -54,6 +63,12 @@ impl Default for Cfg {
             dir: String::new(),
             task: String::new(),
             access: Access::Ask,
+            remote: false,
+            errand: String::new(),
+            lead: Access::Edit,
+            talk: Talk::Check,
+            share: String::new(),
+            guest: Access::Ask,
             cap: 40,
             endless: false,
             more: 20,

@@ -6,8 +6,8 @@ use eframe::egui::{
 };
 use egui_phosphor::regular as ic;
 
-use super::motion::{flow, hop, hop_from, stretch, swap, tone};
-use super::parts::{Look, btn, cut, icon_btn, mix, nav, nav_row, say};
+use super::motion::{flow, grow, hop, hop_from, stretch, swap, tone};
+use super::parts::{Look, btn, cut, icon_btn, mix, nav, nav_row, say, seg_in};
 use super::theme::{Pal, med, reg};
 use super::{App, Relay, Tab, history, intro};
 use crate::core::{Do, Phase};
@@ -170,7 +170,7 @@ impl App {
         };
         let spot = Rect::from_min_max(pos2(x, r.top()), pos2(end.max(x), r.bottom()));
         let mut c = ui.new_child(UiBuilder::new().max_rect(spot));
-        let dir = dir.filter(|_| self.tab != Tab::Settings);
+        let dir = dir.filter(|_| self.tab != Tab::Settings && self.local());
         swap(&mut c, Id::unique("page-name"), (&dir, &page), 7.0, p.still, |ui| {
             let paint = ui.painter();
             let mut x = x;
@@ -234,6 +234,15 @@ impl App {
             });
         egui::CentralPanel::no_frame().frame(Frame::new().inner_margin(egui::Margin::symmetric(10, 2))).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
+            let all = ui.available_width();
+            if let Some(n) = seg_in(ui, p, "way", &["Together", "Remote"], self.cfg.remote as usize, all) {
+                self.set_remote(n == 1, now);
+            }
+            ui.add_space(8.0);
+            let local = self.local();
+            if !local && matches!(self.tab, Tab::Files | Tab::Changes | Tab::Run) {
+                self.go_to(Tab::Session, now);
+            }
             let idle = self.core.state.lock().unwrap().phase == Phase::Idle;
             let (icon, name) = if idle { (ic::PLUS, "New session") } else { (ic::CHAT_CIRCLE_DOTS, "Current session") };
             let on = self.tab == Tab::Session;
@@ -246,18 +255,24 @@ impl App {
             open = open.or(on.then_some(r));
             let n = self.changes.lock().unwrap().len();
             let count = if n > 0 { n.to_string() } else { String::new() };
-            for (t, icon, name, note) in [
-                (Tab::Files, ic::FOLDER, "Files", ""),
-                (Tab::Changes, ic::GIT_DIFF, "Changes", count.as_str()),
-                (Tab::Run, ic::TERMINAL_WINDOW, "Run", ""),
-            ] {
-                let on = self.tab == t;
-                let (r, _, hit) = nav_row(ui, p, icon, name, note, on, false);
-                if hit {
-                    self.go_to(t, now);
+            // while our agent works elsewhere, the folder on this PC has no part in it
+            grow(ui, Id::unique("nav-local"), p.still, |ui| {
+                for (t, icon, name, note) in [
+                    (Tab::Files, ic::FOLDER, "Files", ""),
+                    (Tab::Changes, ic::GIT_DIFF, "Changes", count.as_str()),
+                    (Tab::Run, ic::TERMINAL_WINDOW, "Run", ""),
+                ] {
+                    if !local {
+                        break;
+                    }
+                    let on = self.tab == t;
+                    let (r, _, hit) = nav_row(ui, p, icon, name, note, on, false);
+                    if hit {
+                        self.go_to(t, now);
+                    }
+                    open = open.or(on.then_some(r));
                 }
-                open = open.or(on.then_some(r));
-            }
+            });
             // one mark for all of them, it glides to the open page
             let id = Id::unique("nav-mark");
             let seen = flow(ui, id, open.is_some(), 0.2);

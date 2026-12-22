@@ -37,7 +37,7 @@ fn big_btn(ui: &mut Ui, p: &Pal, name: &str) -> bool {
 }
 
 /// Lays out `n` things of one width next to each other, in the middle.
-fn row(ui: &mut Ui, n: usize, wide: f32, mut add: impl FnMut(&mut Ui, usize)) {
+pub fn row(ui: &mut Ui, n: usize, wide: f32, mut add: impl FnMut(&mut Ui, usize)) {
     let gap = 14.0;
     let all = wide * n as f32 + gap * (n as f32 - 1.0);
     ui.horizontal(|ui| {
@@ -52,19 +52,19 @@ fn row(ui: &mut Ui, n: usize, wide: f32, mut add: impl FnMut(&mut Ui, usize)) {
     });
 }
 
-struct Card<'a> {
-    name: &'a str,
-    hint: &'a str,
+pub struct Card<'a> {
+    pub name: &'a str,
+    pub hint: &'a str,
     /// None for a picture that is only there to look at
-    on: Option<bool>,
-    wide: f32,
+    pub on: Option<bool>,
+    pub wide: f32,
     /// how long it has been on screen, for coming in one after the other
-    age: f32,
+    pub age: f32,
 }
 
 const art: f32 = 132.0;
 
-fn show(ui: &mut Ui, p: &Pal, c: Card, draw: impl FnOnce(&Painter, Rect)) -> bool {
+pub fn show(ui: &mut Ui, p: &Pal, c: Card, draw: impl FnOnce(&Painter, Rect)) -> bool {
     let sense = if c.on.is_some() { Sense::click() } else { Sense::hover() };
     let (r, res) = ui.allocate_exact_size(vec2(c.wide, art + 86.0), sense);
     let on = c.on == Some(true);
@@ -153,7 +153,7 @@ fn line_at(f: Rect, i: usize) -> Pos2 {
 }
 
 /// Read only: an eye goes over the lines, and nothing changes.
-fn reads(paint: &Painter, r: Rect, p: &Pal, t: f32) {
+pub fn reads(paint: &Painter, r: Rect, p: &Pal, t: f32) {
     let f = sheet(paint, r, p);
     let y = (t * 0.32).fract() * 6.4 - 0.7;
     for (i, k) in lines.into_iter().enumerate() {
@@ -166,7 +166,7 @@ fn reads(paint: &Painter, r: Rect, p: &Pal, t: f32) {
 }
 
 /// Ask me: it wants to change a line, you click yes, and only then it happens.
-fn asks(paint: &Painter, r: Rect, p: &Pal, t: f32) {
+pub fn asks(paint: &Painter, r: Rect, p: &Pal, t: f32) {
     let f = sheet(paint, r, p);
     let t = t % 4.6;
     let yes = ease((t - 2.5) / 0.35);
@@ -197,7 +197,7 @@ fn asks(paint: &Painter, r: Rect, p: &Pal, t: f32) {
 }
 
 /// Edit freely: line after line gets written without a question.
-fn writes(paint: &Painter, r: Rect, p: &Pal, t: f32) {
+pub fn writes(paint: &Painter, r: Rect, p: &Pal, t: f32) {
     let f = sheet(paint, r, p);
     let t = t % 4.6;
     let gone = ease((t - 4.1) / 0.45);
@@ -403,7 +403,12 @@ impl App {
     }
 
     fn step_agent(&mut self, ui: &mut Ui, p: &Pal, age: f32, t: f32) {
-        head(ui, p, "Which agent do you use?", "Your friend can use a different one. You can switch before any session.");
+        head(
+            ui,
+            p,
+            "Which agent do you use?",
+            "Your friend can use a different one. If you have none, go on, a friend's agent can still help you.",
+        );
         let w = ((ui.available_width() - 28.0) / 3.0).min(256.0);
         row(ui, 3, w, |ui, n| {
             let k = kinds[n];

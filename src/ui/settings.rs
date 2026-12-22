@@ -85,7 +85,10 @@ impl App {
         row(ui, p, "What the agent may do", hint, |ui| {
             if let Some(n) = seg(ui, p, "access", &["Read only", "Ask me", "Edit freely"], at) {
                 self.cfg.access = [Access::Read, Access::Ask, Access::Edit][n];
-                self.core.act(Do::Access(self.cfg.access));
+                // the Remote tab has its own rules
+                if !self.cfg.remote {
+                    self.core.act(Do::Access(self.cfg.access));
+                }
             }
         });
         let hint = if self.cfg.endless {

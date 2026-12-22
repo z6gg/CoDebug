@@ -8,7 +8,7 @@ use eframe::egui::{
 use egui_phosphor::regular as ic;
 
 use super::glow::Glow;
-use super::motion::{down as below, flow, hop, moved, remember, stretch};
+use super::motion::{down as below, flow, grow, hop, moved, remember, stretch};
 use super::text;
 use super::theme::{Pal, bold, med, mono, reg};
 use crate::core::{Item, Sort};
@@ -168,16 +168,22 @@ pub fn edit<'a>(e: TextEdit<'a>, p: &Pal, hint: &str) -> TextEdit<'a> {
 
 /// A row of choices with a highlight that slides to the picked one.
 pub fn seg(ui: &mut Ui, p: &Pal, id: &str, names: &[&str], at: usize) -> Option<usize> {
+    seg_in(ui, p, id, names, at, 0.0)
+}
+
+/// The same, at least `least` wide with the room shared equally.
+pub fn seg_in(ui: &mut Ui, p: &Pal, id: &str, names: &[&str], at: usize, least: f32) -> Option<usize> {
     let id = egui::Id::unique(id);
     let words: Vec<_> =
         names.iter().map(|n| ui.painter().layout_no_wrap((*n).to_owned(), med(13.0), Color32::PLACEHOLDER)).collect();
-    let wide: f32 = words.iter().map(|g| g.size().x + 24.0).sum();
+    let need: f32 = words.iter().map(|g| g.size().x + 24.0).sum();
+    let wide = need.max(least - 6.0);
     let (r, _) = ui.allocate_exact_size(vec2(wide + 6.0, 36.0), Sense::hover());
     ui.painter().rect(r, 9, p.bg, Stroke::new(1.0, p.line), StrokeKind::Inside);
     let mut spots = vec![];
     let mut x = r.left() + 3.0;
     for g in &words {
-        let w = g.size().x + 24.0;
+        let w = if wide > need { wide / words.len() as f32 } else { g.size().x + 24.0 };
         spots.push(Rect::from_min_size(pos2(x, r.top() + 3.0), vec2(w, 30.0)));
         x += w;
     }
@@ -410,19 +416,11 @@ pub fn item(ui: &mut Ui, p: &Pal, n: usize, i: &Item, t: f32, still: bool) {
                 Sort::Note => {
                     ui.vertical_centered(|ui| say(ui, &i.text, reg(12.5), p.faint));
                 }
+                Sort::Step if !i.why.is_empty() || !i.out.is_empty() => deed(ui, p, i, still),
                 Sort::Step => {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 7.0;
-                        let (r, _) = ui.allocate_exact_size(vec2(22.0, 18.0), Sense::hover());
-                        // the mark pops up where the spinner was
-                        let k = hop(ui.ctx(), ui.scope_id().with("ok"), i.ok.is_some() as u8 as f32, 0.3, still);
-                        match i.ok {
-                            None => spinner(ui, r.center(), 5.0, p.muted, still),
-                            Some(ok) => {
-                                let (pic, c) = if ok { (ic::CHECK, p.faint) } else { (ic::X, p.bad) };
-                                ui.painter().text(r.center(), Align2::CENTER_CENTER, pic, reg((13.0 * k).max(1.0)), c);
-                            }
-                        }
+                        mark(ui, p, i, still);
                         ui.label(RichText::new(&i.name).font(reg(13.0)).color(p.muted));
                         let detail = i.text.lines().next().unwrap_or_default();
                         ui.add(Label::new(RichText::new(detail).font(mono(12.0)).color(p.faint)).truncate())
@@ -432,6 +430,76 @@ pub fn item(ui: &mut Ui, p: &Pal, n: usize, i: &Item, t: f32, still: bool) {
                 Sort::Agent => agent(ui, p, i),
                 Sort::Human => human(ui, p, i),
             }
+        });
+    });
+}
+
+fn mark(ui: &mut Ui, p: &Pal, i: &Item, still: bool) {
+    let (r, _) = ui.allocate_exact_size(vec2(22.0, 18.0), Sense::hover());
+    // the mark pops up where the spinner was
+    let k = hop(ui.ctx(), ui.scope_id().with("ok"), i.ok.is_some() as u8 as f32, 0.3, still);
+    match i.ok {
+        None => spinner(ui, r.center(), 5.0, p.muted, still),
+        Some(ok) => {
+            let (pic, c) = if ok { (ic::CHECK, p.faint) } else { (ic::X, p.bad) };
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, pic, reg((13.0 * k).max(1.0)), c);
+        }
+    }
+}
+
+/// Work on the other PC: what it is for in plain words, what exactly was done, and on a click what came out.
+fn deed(ui: &mut Ui, p: &Pal, i: &Item, still: bool) {
+    let id = ui.scope_id().with("open");
+    let mut open = ui.data(|d| d.get_temp(id)).unwrap_or(false);
+    let detail = i.text.lines().next().unwrap_or_default();
+    let head = if i.why.is_empty() { &i.name } else { &i.why };
+    let res = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 7.0;
+            mark(ui, p, i, still);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.add(Label::new(RichText::new(text::one(head)).font(reg(13.5)).color(p.text)).truncate().selectable(false));
+                let line = if detail.is_empty() { i.name.clone() } else { format!("{}: {detail}", i.name) };
+                ui.add(Label::new(RichText::new(text::one(&line)).font(mono(12.0)).color(p.faint)).truncate().selectable(false));
+            });
+        })
+        .response;
+    let long = !i.out.is_empty() || i.text.lines().nth(1).is_some();
+    if long {
+        let r = res.rect.expand2(vec2(4.0, 3.0));
+        let hit = ui.interact(r, id.with("hit"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        hit.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Details of {head}")));
+        let hot = flow(ui, hit.id, hit.hovered() || hit.has_focus(), 0.16);
+        ui.painter().rect_filled(r, 9, p.raised.gamma_multiply(hot * 0.35));
+        if hit.clicked() {
+            open = !open;
+            ui.data_mut(|d| d.insert_temp(id, open));
+        }
+    }
+    // a command that is still going shows its latest lines by itself
+    let busy = i.ok.is_none() && !i.out.is_empty();
+    grow(ui, id.with("grow"), still, |ui| {
+        if !open && !busy {
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.add_space(29.0);
+            Frame::new().fill(p.panel).stroke(Stroke::new(1.0, p.line)).corner_radius(10).inner_margin(12).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let whole = match (open, i.text.lines().nth(1).is_some()) {
+                    (true, true) => format!("{}\n\n{}", i.text.trim_end(), i.out),
+                    (true, false) => i.out.clone(),
+                    _ => {
+                        let l: Vec<&str> = i.out.lines().collect();
+                        l[l.len().saturating_sub(4)..].join("\n")
+                    }
+                };
+                egui::ScrollArea::vertical().id_salt("out").max_height(240.0).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    say(ui, whole.trim(), mono(12.0), p.muted);
+                });
+            });
         });
     });
 }
