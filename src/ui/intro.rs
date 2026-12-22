@@ -105,9 +105,9 @@ impl Intro {
         if still || self.y.at.is_nan() {
             (self.y, self.size) = (Glider::new(y), Glider::new(size));
         }
-        let pace = if film && self.out.is_none() { pace * 0.72 } else { pace };
-        self.y.go(y, dt, pace);
-        self.size.go(size, dt, pace);
+        let stiff = if film && self.out.is_none() { pace * 0.72 } else { pace };
+        self.y.go(y, dt, stiff);
+        self.size.go(size, dt, stiff);
         let at = pos2(r.center().x, y);
         if still {
             self.logo = Some(Duo::new(at, size));
@@ -127,9 +127,9 @@ impl Intro {
                     self.off = true;
                     logo.spin(shell::mark_at(r));
                 }
-                logo.go(shell::mark_at(r), shell::logo, 0.0, dt, pace)
+                logo.go(shell::mark_at(r), shell::logo, 0.0, dt, stiff)
             }
-            None => logo.go(at, size, gap, dt, pace),
+            None => logo.go(at, size, gap, dt, stiff),
         }
         let dt = if still { 9.0 } else { dt };
         let near = |speed: f32| 1.0 - (-dt * speed).exp();
