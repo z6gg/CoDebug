@@ -8,7 +8,7 @@ use eframe::egui::{
     vec2,
 };
 
-use super::parts::{ease, mix};
+use super::parts::mix;
 use super::theme::{Pal, bold};
 use super::{App, shell};
 
@@ -166,7 +166,7 @@ impl Logo {
             let mut pic = ColorImage::from_rgba_unmultiplied([i.width as usize, i.height as usize], &i.rgba);
             let mut all = vec![];
             loop {
-                let next = (pic.size[0] >= 32).then(|| halve(&pic));
+                let next = (pic.size()[0] >= 32).then(|| halve(&pic));
                 all.push(ctx.load_texture(name, pic, egui::TextureOptions::LINEAR));
                 match next {
                     Some(n) => pic = n,
@@ -206,11 +206,11 @@ impl Logo {
 }
 
 fn halve(i: &ColorImage) -> ColorImage {
-    let [w, h] = i.size.map(|n| n / 2);
+    let [w, h] = i.size().map(|n| n / 2);
     let mut px = Vec::with_capacity(w * h);
     for y in 0..h {
         for x in 0..w {
-            let at = |dx: usize, dy: usize| i.pixels[(y * 2 + dy) * i.size[0] + x * 2 + dx].to_array();
+            let at = |dx: usize, dy: usize| i.pixels()[(y * 2 + dy) * i.size()[0] + x * 2 + dx].to_array();
             let four = [at(0, 0), at(1, 0), at(0, 1), at(1, 1)];
             let c = [0, 1, 2, 3].map(|n| (four.iter().map(|q| q[n] as u32).sum::<u32>() / 4) as u8);
             px.push(Color32::from_rgba_premultiplied(c[0], c[1], c[2], c[3]));
@@ -221,7 +221,7 @@ fn halve(i: &ColorImage) -> ColorImage {
 
 fn pick<'a>(set: &'a [TextureHandle], size: f32, paint: &Painter) -> &'a TextureHandle {
     let need = size * paint.pixels_per_point();
-    set.iter().rev().find(|t| t.size()[0] as f32 >= need).unwrap_or(&set[0])
+    set.iter().rev().find(|t| t.resolution()[0] as f32 >= need).unwrap_or(&set[0])
 }
 
 fn put(paint: &Painter, set: &[TextureHandle], r: Rect, k: f32) {

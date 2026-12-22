@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-use eframe::egui::{self, Align2, CursorIcon, Frame, Key, Modal, Panel, Sense, Ui, ViewportCommand, vec2};
+use eframe::egui::{self, Align2, Frame, Key, Modal, Panel, Sense, Ui, ViewportCommand, vec2};
 use egui_phosphor::regular as ic;
 
 use crate::agent::{Kind, Status, kinds};
