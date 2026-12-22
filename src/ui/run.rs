@@ -2,7 +2,7 @@ use eframe::egui::{self, Frame, Key, Label, RichText, ScrollArea, Ui};
 use egui_phosphor::regular as ic;
 
 use super::App;
-use super::parts::{Look, btn, btn_on, field, say, spinner};
+use super::parts::{Look, btn_on, field, say, spinner};
 use super::theme::{Pal, mono, reg};
 use crate::core::Do;
 use crate::proc;
@@ -14,7 +14,7 @@ impl App {
             let over = self.run.as_ref().map(|j| j.over());
             let busy = over == Some(None);
             ui.horizontal(|ui| {
-                let w = ui.available_width() - 200.0;
+                let w = ui.available_width() - 178.0;
                 let r = field(ui, p, "cmd", &mut self.cmd, "A command to run in the project folder, like npm run dev", w);
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 let ready = !busy && !self.cmd.trim().is_empty();

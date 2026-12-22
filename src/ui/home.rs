@@ -25,6 +25,7 @@ impl App {
                     });
                     ui.vertical(|ui| {
                         ui.set_width((all - 40.0 - left).clamp(260.0, 420.0));
+                        ui.spacing_mut().item_spacing.x = 8.0;
                         self.join_form(ui, p);
                         ui.add_space(8.0);
                         self.ways_card(ui, p, "Ways to connect");
@@ -70,7 +71,7 @@ impl App {
         ui.add_space(14.0);
         say(ui, "Project folder", med(14.0), p.text);
         ui.horizontal(|ui| {
-            let wide = ui.available_width() - 162.0;
+            let wide = ui.available_width() - 152.0;
             field(ui, p, "dir", &mut self.cfg.dir, "The app you are debugging", wide);
             if btn(ui, p, Look::Plain, ic::FOLDER, "Choose folder").clicked() {
                 self.choose_folder();
@@ -78,7 +79,7 @@ impl App {
         });
         ui.add_space(14.0);
         say(ui, "What is broken?", med(14.0), p.text);
-        let id = egui::Id::new("task");
+        let id = egui::Id::unique("task");
         boxed(ui, p, id, |ui| {
             ui.set_width(ui.available_width());
             let e =
@@ -216,7 +217,9 @@ impl App {
                         ui.add_space(12.0);
                         Frame::new().fill(p.panel).stroke(Stroke::new(1.0, p.line)).corner_radius(12).inner_margin(16).show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.add(Label::new(RichText::new(code).font(mono(13.0)).color(p.friend)).wrap_mode(egui::TextWrapMode::Wrap));
+                            let mut job = egui::text::LayoutJob::simple(code.clone(), mono(13.0), p.friend, ui.available_width());
+                            job.wrap.break_anywhere = true;
+                            ui.add(Label::new(ui.painter().layout_job(job)));
                         });
                         if !relay {
                             ui.add_space(4.0);

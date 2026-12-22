@@ -133,7 +133,7 @@ impl App {
                 }
             });
         }
-        if btn(ui, p, Look::Quiet, ic::ARROW_CLOCKWISE, "Check agents again").clicked() {
+        if btn(ui, p, Look::Plain, ic::ARROW_CLOCKWISE, "Check agents again").clicked() {
             self.check_agents();
         }
     }

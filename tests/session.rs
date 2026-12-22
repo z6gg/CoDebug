@@ -1,5 +1,7 @@
 //! Whole sessions between two copies of the engine, with pretend agents.
 
+#![allow(non_upper_case_globals)]
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -9,8 +11,10 @@ use code_debug::core::{Core, Do, Go, Mood, Phase, Sort, State};
 use code_debug::net::Opts;
 
 fn mock() -> PathBuf {
+    let name = format!("mock{}", std::env::consts::EXE_SUFFIX);
     let me = std::env::current_exe().unwrap();
-    me.parent().unwrap().parent().unwrap().join("examples").join(format!("mock{}", std::env::consts::EXE_SUFFIX))
+    // how deep the test sits in target/ depends on the cargo version
+    me.ancestors().map(|d| d.join("examples").join(&name)).find(|f| f.exists()).expect("examples are built with the tests")
 }
 
 fn go(kind: Kind, access: Access, name: &str) -> Go {

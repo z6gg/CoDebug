@@ -19,13 +19,13 @@ use std::time::Duration;
 use eframe::egui::{self, Align2, CursorIcon, Frame, Key, Modal, Panel, Sense, Ui, ViewportCommand, vec2};
 use egui_phosphor::regular as ic;
 
-use crate::agent::{Kind, Reply, Status, kinds};
-use crate::core::{Core, Do, Go, Mood, Phase, State};
+use crate::agent::{Kind, Status, kinds};
+use crate::core::{Core, Do, Go, Mood, Phase};
 use crate::net::{self, Opts};
 use crate::proc::{self, Job, Wake};
 use crate::snap::{Change, Snap};
 use crate::store::{self, Cfg, Log};
-use parts::{Look, btn, btn_on, ease, say};
+use parts::{Look, btn, ease, say};
 use theme::{Pal, bold, med, reg};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -380,7 +380,7 @@ impl App {
         let frame = Frame::new().fill(p.panel).stroke(egui::Stroke::new(1.0, p.line)).corner_radius(14).inner_margin(24);
         if let Some(k) = self.consent {
             let (mut yes, mut no) = (false, false);
-            let m = Modal::new(egui::Id::new("consent")).frame(frame).show(ctx, |ui| {
+            let m = Modal::new(egui::Id::unique("consent")).frame(frame).show(ctx, |ui| {
                 ui.set_width(420.0);
                 say(ui, &format!("Install {}?", k.name()), bold(20.0), p.text);
                 say(
@@ -408,7 +408,7 @@ impl App {
             // sign in pages are printed as a link in case the browser did not open
             let link = lines.split_whitespace().find(|w| w.starts_with("https://")).map(str::to_owned);
             let mut close = false;
-            Modal::new(egui::Id::new("task-box")).frame(frame).show(ctx, |ui| {
+            Modal::new(egui::Id::unique("task-box")).frame(frame).show(ctx, |ui| {
                 ui.set_width(560.0);
                 ui.horizontal(|ui| {
                     if over.is_none() {
@@ -472,7 +472,7 @@ impl App {
         if self.leaving {
             let n = self.files.dirty();
             let (mut save, mut drop_, mut stay) = (false, false, false);
-            Modal::new(egui::Id::new("leave")).frame(frame).show(ctx, |ui| {
+            Modal::new(egui::Id::unique("leave")).frame(frame).show(ctx, |ui| {
                 ui.set_width(400.0);
                 say(ui, "Save before closing?", bold(20.0), p.text);
                 say(ui, &format!("{n} {} unsaved changes.", if n == 1 { "file has" } else { "files have" }), reg(14.0), p.muted);
@@ -499,7 +499,7 @@ impl App {
                 self.toast = None;
             } else {
                 let t = ease(age / 0.2) * (1.0 - ease((age - 2.3) / 0.3));
-                egui::Area::new(egui::Id::new("toast"))
+                egui::Area::new(egui::Id::unique("toast"))
                     .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -30.0 + 14.0 * (1.0 - t)))
                     .interactable(false)
                     .show(ctx, |ui| {

@@ -4,6 +4,7 @@ use egui_phosphor::regular as ic;
 use super::App;
 use super::parts::{self, Look, btn, say};
 use super::theme::{Pal, bold, med, reg};
+use crate::core::Sort;
 use crate::store;
 
 fn ago(at: u64) -> String {
@@ -88,7 +89,12 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 10.0;
                 say(ui, &l.task, reg(14.0), p.muted);
                 for (n, i) in l.items.iter().enumerate() {
-                    parts::item(ui, p, n, i, 1.0, true);
+                    let mut i = i.clone();
+                    // it was still going when the session ended
+                    if i.sort == Sort::Step {
+                        i.ok = i.ok.or(Some(false));
+                    }
+                    parts::item(ui, p, n, &i, 1.0, true);
                 }
             });
         });

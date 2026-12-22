@@ -98,11 +98,15 @@ pub fn boxed<R>(ui: &mut Ui, p: &Pal, id: egui::Id, add: impl FnOnce(&mut Ui) ->
 }
 
 pub fn field(ui: &mut Ui, p: &Pal, id: &str, s: &mut String, hint: &str, w: f32) -> Response {
-    let id = egui::Id::new(id);
-    boxed(ui, p, id, |ui| {
-        ui.set_width(w - 26.0);
-        ui.add(edit(TextEdit::singleline(s), p, hint).id(id).desired_width(f32::INFINITY))
+    let id = egui::Id::unique(id);
+    // its own layout, or the box stretches to the height of the row it sits in
+    ui.allocate_ui_with_layout(vec2(w, 38.0), egui::Layout::top_down(egui::Align::LEFT), |ui| {
+        boxed(ui, p, id, |ui| {
+            ui.set_width(w - 26.0);
+            ui.add(edit(TextEdit::singleline(s), p, hint).id(id).desired_width(f32::INFINITY))
+        })
     })
+    .inner
 }
 
 pub fn edit<'a>(e: TextEdit<'a>, p: &Pal, hint: &str) -> TextEdit<'a> {
@@ -111,12 +115,12 @@ pub fn edit<'a>(e: TextEdit<'a>, p: &Pal, hint: &str) -> TextEdit<'a> {
 
 /// A row of choices with a highlight that slides to the picked one.
 pub fn seg(ui: &mut Ui, p: &Pal, id: &str, names: &[&str], at: usize) -> Option<usize> {
-    let id = egui::Id::new(id);
+    let id = egui::Id::unique(id);
     let words: Vec<_> =
         names.iter().map(|n| ui.painter().layout_no_wrap((*n).to_owned(), med(13.0), Color32::PLACEHOLDER)).collect();
     let wide: f32 = words.iter().map(|g| g.size().x + 24.0).sum();
     let (r, _) = ui.allocate_exact_size(vec2(wide + 6.0, 36.0), Sense::hover());
-    ui.painter().rect_filled(r, 9, p.bg);
+    ui.painter().rect(r, 9, p.bg, Stroke::new(1.0, p.line), StrokeKind::Inside);
     let mut spots = vec![];
     let mut x = r.left() + 3.0;
     for g in &words {
@@ -207,12 +211,13 @@ pub fn item(ui: &mut Ui, p: &Pal, n: usize, i: &Item, t: f32, still: bool) {
 fn bubble(ui: &mut Ui, p: &Pal, i: &Item, slide: f32) {
     let (fill, ink) = if i.mine { (p.you_dim, p.you) } else { (p.friend_dim, p.friend) };
     let all = ui.available_width();
-    let w = text::width(&i.text, (all * 0.74).min(660.0));
+    let human = i.sort == Sort::Human;
+    let edge = if human { 2.0 } else { 0.0 };
+    let w = text::width(&i.text, (all * 0.74).min(660.0)) + edge;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.add_space(if i.mine { -slide } else { (all - w).max(0.0) + slide });
         // people get an outline, agents a filled bubble
-        let human = i.sort == Sort::Human;
         let f = Frame::new()
             .fill(if human { Color32::TRANSPARENT } else { fill })
             .stroke(if human { Stroke::new(1.0, ink.gamma_multiply(0.6)) } else { Stroke::NONE })
@@ -220,7 +225,7 @@ fn bubble(ui: &mut Ui, p: &Pal, i: &Item, slide: f32) {
             .inner_margin(egui::Margin::symmetric(14, 11));
         let res = f.show(ui, |ui| {
             ui.vertical(|ui| {
-                ui.set_width(w - 28.0);
+                ui.set_width(w - 28.0 - edge);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let pic = if human { ic::USER } else { ic::ROBOT };
@@ -234,7 +239,7 @@ fn bubble(ui: &mut Ui, p: &Pal, i: &Item, slide: f32) {
         // copy shows up on hover so it does not clutter every bubble
         if !i.text.is_empty() && ui.rect_contains_pointer(r) {
             let spot = Rect::from_min_size(pos2(r.right() - 34.0, r.top() + 6.0), vec2(28.0, 26.0));
-            let c = ui.interact(spot, ui.id().with("copy"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            let c = ui.interact(spot, ui.scope_id().with("copy"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             ui.painter().rect_filled(spot, 6, if c.hovered() { p.line } else { p.raised });
             ui.painter().text(spot.center(), Align2::CENTER_CENTER, ic::COPY, reg(15.0), p.text);
             if c.on_hover_text("Copy").clicked() {

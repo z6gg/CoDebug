@@ -103,6 +103,7 @@ impl Files {
                 Err(e) => self.err = Some(e),
             }
         }
+        self.open.extend(p.ancestors().skip(1).map(PathBuf::from));
         self.cur = Some(p);
     }
 
@@ -110,8 +111,8 @@ impl Files {
         if self.root != root {
             self.root = root.into();
             self.seen.clear();
-            self.open.clear();
-            self.cur = None;
+            self.open.retain(|d| d.starts_with(root));
+            self.cur = self.cur.take().filter(|c| c.starts_with(root));
         }
         if now - self.at < 1.5 {
             return;

@@ -1,0 +1,99 @@
+//! Two real windows and a mouse: start, join, approve, solve, end.
+
+use std::path::Path;
+use std::time::Duration;
+
+use code_debug::agent::{Kind, Status};
+use code_debug::core::{Mood, Phase, State};
+use code_debug::store::Cfg;
+use code_debug::ui::{App, Tab};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+
+type Win = Harness<'static, App>;
+
+fn window(kind: Kind, dir: &Path, task: &str) -> Win {
+    let cfg = Cfg { kind, dir: dir.to_string_lossy().into(), task: task.into(), ..Default::default() };
+    let mut h = Harness::builder()
+        .with_size([1180.0, 780.0])
+        .allow_missing_glyphs()
+        .build_eframe(|cc| App::new(&cc.egui_ctx, cfg, false));
+    *h.state_mut().status.lock().unwrap() = [Status::Ready, Status::Ready, Status::Ready];
+    h.run_steps(3);
+    h
+}
+
+fn click(h: &mut Win, name: &str) {
+    h.get_by_label(name).click();
+    h.run_steps(3);
+}
+
+fn look<R>(h: &Win, f: impl Fn(&State) -> R) -> R {
+    f(&h.state().core.state.lock().unwrap())
+}
+
+/// Lets both windows run, allowing whatever the agents ask, until `done`.
+fn until(a: &mut Win, b: &mut Win, what: &str, done: impl Fn(&Win, &Win) -> bool) {
+    for _ in 0..1200 {
+        for h in [&mut *a, &mut *b] {
+            h.run_steps(1);
+            if h.query_by_label("Allow once").is_some() {
+                click(h, "Allow once");
+            }
+        }
+        if done(a, b) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let s = |h: &Win| look(h, |s| format!("{:?} {:?} {:?} {:?}", s.phase, s.mood, s.err, s.items));
+    panic!("no {what}\n{}\n{}", s(a), s(b));
+}
+
+#[test]
+fn a_whole_session_with_the_mouse() {
+    let me = std::env::current_exe().unwrap();
+    let ext = std::env::consts::EXE_SUFFIX;
+    let mock = me.ancestors().map(|d| d.join("examples").join(format!("mock{ext}"))).find(|f| f.exists()).unwrap();
+    let dir = std::env::temp_dir().join(format!("cd-click-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for n in ["claude", "codex"] {
+        std::fs::copy(&mock, dir.join(format!("{n}{ext}"))).unwrap();
+    }
+    let path =
+        std::env::join_paths(std::iter::once(dir.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())));
+    // nothing else is running yet
+    unsafe { std::env::set_var("PATH", path.unwrap()) };
+
+    let mut a = window(Kind::Claude, &dir, "the port is closed");
+    let mut b = window(Kind::Codex, &dir, "");
+    click(&mut a, "Start session");
+    until(&mut a, &mut b, "invite", |a, _| look(a, |s| matches!(s.phase, Phase::Inviting { .. })));
+    let code = look(&a, |s| match &s.phase {
+        Phase::Inviting { code, .. } => code.clone(),
+        _ => unreachable!(),
+    });
+    click(&mut a, "Copy code");
+    b.state_mut().code_in = format!("  {code}\n");
+    b.run_steps(2);
+    click(&mut b, "Join session");
+    until(&mut a, &mut b, "solution", |a, b| [a, b].iter().all(|h| look(h, |s| s.mood == Mood::Solved)));
+
+    a.state_mut().words = "thanks!".into();
+    click(&mut a, "Friend");
+    click(&mut a, "Send");
+    until(&mut a, &mut b, "chat", |_, b| look(b, |s| s.items.iter().any(|i| i.text == "thanks!")));
+
+    click(&mut a, "Pause");
+    click(&mut a, "Resume");
+    for (name, tab) in [("Files", Tab::Files), ("Changes", Tab::Changes), ("Run", Tab::Run), ("Settings", Tab::Settings)] {
+        click(&mut a, name);
+        assert_eq!(a.state().tab, tab);
+    }
+    click(&mut a, "Session");
+    click(&mut a, "End session");
+    until(&mut a, &mut b, "end", |a, b| [a, b].iter().all(|h| look(h, |s| s.phase == Phase::Ended)));
+    click(&mut b, "New session");
+    until(&mut a, &mut b, "reset", |_, b| look(b, |s| s.phase == Phase::Idle));
+    let _ = std::fs::remove_dir_all(dir);
+}

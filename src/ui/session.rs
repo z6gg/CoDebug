@@ -73,7 +73,7 @@ impl App {
     }
 
     fn approval(&mut self, ui: &mut Ui, p: &Pal, a: &Ask, agent: &str) {
-        let t = if self.cfg.still { 1.0 } else { ui.ctx().animate_bool_with_time(egui::Id::new(("ask", &a.id)), true, 0.25) };
+        let t = if self.cfg.still { 1.0 } else { ui.ctx().animate_bool_with_time(egui::Id::unique(("ask", &a.id)), true, 0.25) };
         ui.scope(|ui| {
             ui.set_opacity(t.max(0.05));
             Frame::new().fill(p.panel).stroke(Stroke::new(1.0, p.you)).corner_radius(12).inner_margin(16).show(ui, |ui| {
@@ -183,7 +183,7 @@ impl App {
     }
 
     fn composer(&mut self, ui: &mut Ui, p: &Pal, agent: &str) {
-        let id = egui::Id::new("words");
+        let id = egui::Id::unique("words");
         let ring = if ui.memory(|m| m.has_focus(id)) { p.muted } else { p.line };
         Frame::new().fill(p.panel).stroke(Stroke::new(1.0, ring)).corner_radius(12).inner_margin(8).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -196,7 +196,10 @@ impl App {
                     let full = !self.words.trim().is_empty();
                     let mut go = btn_on(ui, p, Look::Main, ic::PAPER_PLANE_RIGHT, "", full).on_hover_text("Send").clicked();
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ScrollArea::vertical().max_height(110.0).show(ui, |ui| {
+                        // grows with the text up to about five lines, going by its height in the last frame
+                        let tid = id.with("tall");
+                        let tall = ui.data(|d| d.get_temp(tid)).unwrap_or(22.0_f32).clamp(22.0, 110.0);
+                        ScrollArea::vertical().max_height(tall).min_scrolled_height(tall).show(ui, |ui| {
                             let hint = if self.to_friend {
                                 "Write to your friend".to_owned()
                             } else {
@@ -205,6 +208,7 @@ impl App {
                             let newline = KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter);
                             let e = parts::edit(TextEdit::multiline(&mut self.words), p, &hint);
                             let r = ui.add(e.id(id).desired_rows(1).desired_width(f32::INFINITY).return_key(newline));
+                            ui.data_mut(|d| d.insert_temp(tid, r.rect.height()));
                             go |= r.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
                         });
                     });
