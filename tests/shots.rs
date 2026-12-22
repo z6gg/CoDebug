@@ -196,7 +196,11 @@ fn start() {
             snap(&mut h, 44);
         }
         h.get_by_label("Open CoDebug").click();
-        for steps in [6, 3, 4, 5, 14] {
+        for steps in [7, 5, 5, 6, 16] {
+            snap(&mut h, steps);
+        }
+        h.state_mut().bye = Some(0.0);
+        for steps in [4, 4, 6, 6, 6, 5] {
             snap(&mut h, steps);
         }
     };

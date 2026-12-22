@@ -20,7 +20,7 @@ fn main() {
         turn += 1;
         match turn {
             1 => format!("{who} says {}", if ok { "allowed" } else { "denied" }),
-            _ => format!("{who} is happy\n[[solved]]"),
+            _ => format!("{who} is happy\n[[done]]"),
         }
     };
     if has("-p") {

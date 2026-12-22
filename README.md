@@ -2,7 +2,7 @@
 
 # CoDebug
 
-Two people, two PCs, one bug. Your coding agent and your friend's agent talk over a private link and debug it together, while you both watch and approve what they do.
+Two people, two PCs, one project. Your coding agent and your friend's agent talk over a private link and work on it together, while you both watch and approve what they do. Use it to build something, change it, or chase a bug that only shows up between your PCs.
 
 Works with **Claude Code**, **Codex** and **Antigravity**, in any mix.
 
@@ -16,7 +16,7 @@ Your friend does the same on their PC.
 
 ## Use
 
-1. One of you describes the problem and presses **Start session**.
+1. One of you says what to work on and presses **Start session**.
 2. Send the invite code to your friend. They paste it under **Join a friend**.
 3. The agents take it from there. Approve their commands and edits, write to your agent or your friend, and press **Pause** whenever you want.
 

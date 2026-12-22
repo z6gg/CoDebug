@@ -123,7 +123,7 @@ fn the_setup_keeps_what_was_picked() {
         h.run_steps(30);
     }
     click(&mut h, "Open CoDebug");
-    h.run_steps(40);
+    h.run_steps(60);
     let app = h.state();
     let c = &app.cfg;
     assert!(app.intro.is_none() && c.ready && c.light);

@@ -32,8 +32,8 @@ impl App {
             Frame::new().inner_margin(egui::Margin::symmetric(24, 0)).show(ui, |ui| {
                 column(ui, 700.0, |ui| {
                     ui.vertical_centered(|ui| {
-                        say(ui, "What are we debugging?", bold(28.0), p.text);
-                        say(ui, "Your agent and your friend's agent solve it together, across both PCs.", reg(14.5), p.muted);
+                        say(ui, "What should we work on together?", bold(28.0), p.text);
+                        say(ui, "Your agent and your friend's agent team up on it, across both PCs.", reg(14.5), p.muted);
                     });
                     ui.add_space(16.0);
                     self.start_form(ui, p);
@@ -56,14 +56,13 @@ impl App {
         let id = egui::Id::unique("task");
         let why = self.missing(true);
         composer(ui, p, id, |ui| {
-            let e =
-                edit(TextEdit::multiline(&mut self.cfg.task), p, "Say what happens, on whose PC, and what should happen instead");
+            let e = edit(TextEdit::multiline(&mut self.cfg.task), p, "Something to build, change, figure out or fix");
             let e = e.frame(Frame::NONE.inner_margin(egui::Margin::symmetric(6, 6)));
             ui.add(e.id(id).desired_rows(3).desired_width(f32::INFINITY));
             ui.horizontal(|ui| {
                 let dir = self.folder().and_then(|d| Some(d.file_name()?.to_string_lossy().into_owned()));
                 let c = chip(ui, p, ic::FOLDER, dir.as_deref().unwrap_or("Choose folder"), false);
-                if c.on_hover_text(if dir.is_some() { &self.cfg.dir } else { "The project you are debugging" }).clicked() {
+                if c.on_hover_text(if dir.is_some() { &self.cfg.dir } else { "The project you want to work on" }).clicked() {
                     self.choose_folder();
                 }
                 self.agent_menu(ui, p);
@@ -128,7 +127,7 @@ impl App {
             return Some("Choose a project folder first");
         }
         if host && self.cfg.task.trim().is_empty() {
-            return Some("Describe the problem first");
+            return Some("Say what you want to work on first");
         }
         None
     }

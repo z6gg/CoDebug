@@ -88,9 +88,15 @@ impl App {
         row(ui, p, "Reduce motion", "Turns off the slides and the moving wire", |ui| {
             switch(ui, p, "Reduce motion", &mut self.cfg.still);
         });
-        row(ui, p, "Start animation", "Plays when the app opens. A click skips it", |ui| {
-            switch(ui, p, "Start animation", &mut self.cfg.intro);
-        });
+        row(
+            ui,
+            p,
+            "Opening and closing animation",
+            "Plays when the app opens. A click skips it, and closing gets a short one",
+            |ui| {
+                switch(ui, p, "Opening and closing animation", &mut self.cfg.intro);
+            },
+        );
         row(ui, p, "Setup", "The questions from the first start", |ui| {
             if btn(ui, p, Look::Plain, "", "Run it again").clicked() {
                 self.intro = Some(super::Intro::setup());

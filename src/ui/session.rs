@@ -161,7 +161,7 @@ impl App {
                 ("The agents reached your message limit.".to_owned(), Some(("Allow 20 more", Do::More)), ic::HAND_PALM)
             }
             Mood::NeedsYou => (format!("{agent} is waiting for your answer. Type it below."), None, ic::CHAT_CIRCLE_DOTS),
-            Mood::Solved => ("Solved. You can still write to your agent, or end the session.".into(), None, ic::CHECK),
+            Mood::Solved => ("Done. You can still write to your agent, or end the session.".into(), None, ic::CHECK),
             Mood::Failed => (format!("{agent} could not finish its turn."), Some(("Try again", Do::Retry)), ic::WARNING),
             _ => return,
         };

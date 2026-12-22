@@ -235,7 +235,7 @@ fn pc(paint: &Painter, at: Pos2, p: &Pal, mine: bool) {
 fn describes(paint: &Painter, r: Rect, p: &Pal, t: f32) {
     let b = Rect::from_center_size(r.center(), vec2((r.width() - 36.0).min(190.0), 66.0));
     paint.rect(b, 12, p.panel, Stroke::new(1.0, p.line), StrokeKind::Inside);
-    let all = "It won't connect";
+    let all = "Add a dark mode";
     let n = ((t % 4.6) * 9.0) as usize;
     let s: String = all.chars().take(n).collect();
     let e = paint.text(b.min + vec2(12.0, 19.0), Align2::LEFT_CENTER, s, FontId::proportional(13.0), p.text);
@@ -256,7 +256,7 @@ fn sends(paint: &Painter, r: Rect, p: &Pal, t: f32) {
     paint.text(at, Align2::CENTER_CENTER, "cd1-…", mono(11.5), p.ink.gamma_multiply(seen));
 }
 
-fn solves(paint: &Painter, r: Rect, p: &Pal, t: f32) {
+fn works(paint: &Painter, r: Rect, p: &Pal, t: f32) {
     let (a, b) = (r.center() - vec2(68.0, 0.0), r.center() + vec2(68.0, 0.0));
     let (x1, x2, y) = (a.x + 28.0, b.x - 28.0, a.y);
     for i in 0..16 {
@@ -300,8 +300,8 @@ impl App {
         match step {
             0 => {
                 page.vertical_centered(|ui| {
-                    say(ui, "Two people, two PCs, one bug.", med(18.0), p.text);
-                    say(ui, "Your coding agent and your friend's work it out together.", reg(15.0), p.muted);
+                    say(ui, "Two people, two PCs, one project.", med(18.0), p.text);
+                    say(ui, "Your coding agent and your friend's work on it together.", reg(15.0), p.muted);
                     ui.add_space(22.0);
                     if big_btn(ui, p, "Get started") {
                         to = Some(1);
@@ -321,12 +321,12 @@ impl App {
                 let w = ((wide - 28.0) / 3.0).min(256.0);
                 row(&mut page, 3, w, |ui, n| {
                     let (name, hint) = [
-                        ("1. Describe the bug", "Say what happens and on whose PC"),
-                        ("2. Send the code", "Your friend pastes it in their CoDebug"),
-                        ("3. Watch them fix it", "You approve, chat or pause at any time"),
+                        ("1. Say what you want", "Something to build, change or fix"),
+                        ("2. Send the invite", "Your friend pastes it in their CoDebug"),
+                        ("3. Watch them work", "You approve, chat or pause at any time"),
                     ][n];
                     let c = Card { name, hint, on: None, wide: w, age: age - n as f32 * 0.12 };
-                    show(ui, p, c, |paint, r| [describes, sends, solves][n](paint, r, p, t));
+                    show(ui, p, c, |paint, r| [describes, sends, works][n](paint, r, p, t));
                 });
                 page.add_space(12.0);
                 self.reach(&mut page, p);
@@ -426,9 +426,9 @@ impl App {
         let w = ((ui.available_width() - 42.0) / 4.0).min(194.0);
         row(ui, 4, w, |ui, n| {
             let (cap, name, hint) = [
-                (20, "20 messages", "For quick fixes"),
-                (40, "40 messages", "Right for most bugs"),
-                (80, "80 messages", "For a long hunt"),
+                (20, "20 messages", "For small things"),
+                (40, "40 messages", "Right for most work"),
+                (80, "80 messages", "For big tasks"),
                 (160, "160 messages", "Uses a lot of your plan"),
             ][n];
             let c = Card { name, hint, on: Some(self.cfg.cap == cap), wide: w, age: age - n as f32 * 0.09 };

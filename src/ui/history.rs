@@ -29,7 +29,7 @@ impl App {
                         ui.spacing_mut().item_spacing.y = 12.0;
                         text::line(ui, p, &l.task, p.text, 18.0);
                         ui.horizontal(|ui| {
-                            let how = if l.solved { "Solved" } else { "Ended" };
+                            let how = if l.solved { "Done" } else { "Ended" };
                             say(ui, &format!("{how} with {}", l.peer), reg(13.0), if l.solved { p.ok } else { p.muted });
                         });
                         ui.horizontal(|ui| {

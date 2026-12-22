@@ -17,7 +17,7 @@ mod wire;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Frame, Key, Modal, Panel, Sense, Ui, ViewportCommand, vec2};
 use egui_phosphor::regular as ic;
@@ -54,6 +54,10 @@ pub struct App {
     /// on screen instead of the app while the start animation or the setup runs
     pub intro: Option<Intro>,
     pub logo: Logo,
+    /// how long the closing animation has been running
+    pub bye: Option<f32>,
+    /// when the session was told to end
+    ended: Option<Instant>,
     pub cfg: Cfg,
     pub core: Core,
     pub tab: Tab,
@@ -115,6 +119,8 @@ impl App {
         let mut app = Self {
             intro,
             logo: Logo::new(ctx),
+            bye: None,
+            ended: None,
             core,
             tab: Tab::Session,
             status: Arc::new(Mutex::new([Status::Checking, Status::Checking, Status::Checking])),
@@ -242,7 +248,7 @@ impl App {
         ui.add_space(ui.available_height() * 0.32);
         ui.vertical_centered(|ui| {
             say(ui, "No project folder yet", bold(20.0), p.text);
-            say(ui, "Choose the folder of the app you are debugging.", reg(14.0), p.muted);
+            say(ui, "Choose the folder of the project you want to work on.", reg(14.0), p.muted);
             ui.add_space(8.0);
             if btn(ui, p, Look::Main, ic::FOLDER, "Choose folder").clicked() {
                 self.choose_folder();
@@ -351,9 +357,28 @@ impl App {
                 self.saved = s;
             }
         }
-        if ctx.input(|i| i.viewport().close_requested()) && !self.leaving && self.files.dirty() > 0 {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.leaving = true;
+        let (asked, seen) = ctx.input(|i| (i.viewport().close_requested(), i.viewport().minimized != Some(true)));
+        // asking to close again while it plays closes at once
+        if asked && self.bye.is_none() {
+            if !self.leaving && self.files.dirty() > 0 {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                self.leaving = true;
+            } else if seen && self.cfg.intro && !self.cfg.still && self.intro.is_none() {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                (self.leaving, self.bye) = (false, Some(0.0));
+                self.stop();
+            }
+        }
+    }
+
+    /// Ends whatever runs, once.
+    fn stop(&mut self) {
+        if self.ended.is_none() {
+            for j in self.run.iter().chain(self.task.as_ref().map(|t| &t.1)) {
+                j.stop();
+            }
+            self.core.act(Do::End);
+            self.ended = Some(Instant::now());
         }
     }
 
@@ -533,7 +558,8 @@ impl eframe::App for App {
         let open = ease(ctx.animate_bool_with_time(egui::Id::unique("side-open"), self.cfg.side, if still { 0.0 } else { 0.2 }));
         // after the intro the sidebar slides in and the page rises
         let entered = self.entered();
-        let open = open * glide(span(entered, 0.1, 0.8));
+        let leave = soft(self.bye.unwrap_or(0.0) / 0.45);
+        let open = open * glide(span(entered, 0.05, 0.6)) * (1.0 - leave);
         ui.painter().rect_filled(ui.max_rect(), 0, p.shell);
         let bare = |p: Panel| p.resizable(false).show_separator_line(false).frame(Frame::NONE);
         bare(Panel::top("title").exact_size(shell::tall)).show(ui, |ui| self.title_bar(ui, &p, open));
@@ -552,8 +578,8 @@ impl eframe::App for App {
         let page = Frame::new().fill(p.bg).stroke(egui::Stroke::new(1.0, p.line)).corner_radius(12).outer_margin(gap);
         egui::CentralPanel::no_frame().frame(page).show(ui, |ui| {
             let t = if still { 1.0 } else { ease((now - self.tab_at) as f32 / 0.22) };
-            let rise = 26.0 * (1.0 - glide(span(entered, 0.15, 1.0)));
-            let t = t.min(soft(span(entered, 0.15, 0.7)));
+            let rise = 26.0 * (1.0 - glide(span(entered, 0.1, 0.75))).max(leave);
+            let t = t.min(soft(span(entered, 0.1, 0.5))) * (1.0 - leave);
             if t < 1.0 || rise > 0.0 {
                 ui.set_opacity(t);
                 ui.add_space((10.0 * (1.0 - t)).max(rise));
@@ -578,18 +604,14 @@ impl eframe::App for App {
         });
         self.popups(&ctx, &p, now);
         self.curtain(&ctx, &p);
+        self.farewell(&ctx, &p);
         shell::edges(&ctx);
     }
 
     fn on_exit(&mut self) {
-        if let Some(j) = &self.run {
-            j.stop();
-        }
-        if let Some((_, j)) = &self.task {
-            j.stop();
-        }
-        self.core.act(Do::End);
+        self.stop();
         // long enough to say goodbye to the friend and stop the agent
-        std::thread::sleep(Duration::from_millis(500));
+        let gone = self.ended.map_or(Duration::ZERO, |t| t.elapsed());
+        std::thread::sleep(Duration::from_millis(500).saturating_sub(gone));
     }
 }

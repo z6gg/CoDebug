@@ -17,10 +17,14 @@ const met: f32 = 1.35;
 const told: f32 = 2.3;
 /// The page fades for a moment, then the app comes in.
 const fade: f32 = 0.2;
-const lift: f32 = 0.95;
+const lift: f32 = 1.5;
+/// How long closing takes.
+const bye: f32 = 1.7;
 
 pub struct Intro {
     pub t: f32,
+    /// for the light, which keeps its slow pace when the rest is sped up
+    clock: f32,
     /// the first start, with the setup after it
     pub full: bool,
     pub step: usize,
@@ -36,12 +40,24 @@ pub struct Intro {
 
 impl Intro {
     pub fn new(full: bool) -> Self {
-        Self { t: 0.0, full, step: 0, step_t: 0.0, dir: 1.0, out: None, y: f32::NAN, size: 148.0, word: 1.0, glow: 1.0 }
+        Self {
+            t: 0.0,
+            clock: 0.0,
+            full,
+            step: 0,
+            step_t: 0.0,
+            dir: 1.0,
+            out: None,
+            y: f32::NAN,
+            size: 148.0,
+            word: 1.0,
+            glow: 1.0,
+        }
     }
 
     /// Straight to the first question, for running the setup again.
     pub fn setup() -> Self {
-        Self { t: 9.0, step: 1, word: 0.0, ..Self::new(true) }
+        Self { t: 9.0, clock: 9.0, step: 1, word: 0.0, ..Self::new(true) }
     }
 
     pub fn go(&mut self, step: usize) {
@@ -63,10 +79,11 @@ impl Intro {
         if self.y.is_nan() {
             (self.y, self.size) = (y, size);
         }
-        let k = 1.0 - (-dt * 6.5).exp();
-        for (v, to) in [(&mut self.y, y), (&mut self.size, size), (&mut self.word, word), (&mut self.glow, glow)] {
-            *v += (to - *v) * k;
+        let near = |speed: f32| 1.0 - (-dt * speed).exp();
+        for (v, to) in [(&mut self.y, y), (&mut self.size, size), (&mut self.word, word)] {
+            *v += (to - *v) * near(6.5);
         }
+        self.glow += (glow - self.glow) * near(1.4);
     }
 }
 
@@ -172,15 +189,24 @@ impl Logo {
 
     pub fn draw(&self, paint: &Painter, at: Pos2, size: f32, k: f32) {
         // the marks inside the tiles turn to dust when tiny, so they go
-        let set = if size < 30.0 { &self.small } else { &self.whole };
-        put(paint, set, Rect::from_center_size(at, Vec2::splat(size)), k);
+        let (r, marks) = (Rect::from_center_size(at, Vec2::splat(size)), soft(span(size, 26.0, 44.0)));
+        if marks < 1.0 {
+            put(paint, &self.small, r, k);
+        }
+        if marks > 0.0 {
+            put(paint, &self.whole, r, k * marks);
+        }
     }
 
     /// The two tiles on their way to each other: `t` is 0 when apart and 1 when they have met.
     fn join(&self, paint: &Painter, at: Pos2, size: f32, t: f32) {
         let k = soft(t / 0.45);
         let far = vec2(0.62, 0.62) * size * (1.0 - glide(t));
-        let done = soft((t - 0.93) / 0.07);
+        self.tiles(paint, at, size, far, k, soft((t - 0.93) / 0.07));
+    }
+
+    /// Both tiles, `far` from where they belong. `done` turns them into the finished picture.
+    fn tiles(&self, paint: &Painter, at: Pos2, size: f32, far: Vec2, k: f32, done: f32) {
         let whole = Rect::from_center_size(at, Vec2::splat(size));
         if done < 1.0 {
             let (a, b) = (whole.translate(-far), whole.translate(far));
@@ -188,7 +214,7 @@ impl Logo {
             put(paint, &self.you, a, k);
         }
         if done > 0.0 {
-            put(paint, &self.whole, whole, done);
+            put(paint, &self.whole, whole, done * k);
         }
     }
 }
@@ -276,6 +302,7 @@ impl App {
         }
         i.t += if i.full { dt } else { dt * 1.7 };
         i.step_t += dt;
+        i.clock += dt;
         if !i.full && i.t > told {
             i.leave();
         }
@@ -292,7 +319,7 @@ impl App {
         let at = pos2(r.center().x, i.y);
         let paint = ui.painter().clone();
         paint.rect_filled(r, 0, p.bg);
-        lights(&paint, r, p, if still { 3.0 } else { t }, span(t, 0.0, 1.4), i.glow);
+        lights(&paint, r, p, if still { 3.0 } else { i.clock }, if still { 1.0 } else { span(i.clock, 0.0, 2.2) }, i.glow);
         self.logo.join(&paint, at, i.size, span(t, 0.25, met));
         word(&paint, at + vec2(0.0, i.size / 2.0 + 44.0), p, t - met + 0.25, i.word * seen.max(1.0 - i.step as f32));
 
@@ -320,6 +347,35 @@ impl App {
         self.intro.as_ref().map_or(1.0, |i| (i.out.unwrap_or(0.0) - fade) / lift)
     }
 
+    /// The way out: the app sinks away, the logo comes to the middle and its tiles part.
+    pub fn farewell(&mut self, ctx: &egui::Context, p: &Pal) {
+        let Some(t) = &mut self.bye else { return };
+        *t += ctx.input(|s| s.unstable_dt).min(0.05);
+        let t = *t;
+        if t >= bye {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        ctx.request_repaint();
+        let r = ctx.viewport_rect();
+        let paint = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::unique("farewell")));
+        let veil = soft(span(t, 0.0, 0.45));
+        paint.rect_filled(r, 0, p.bg.gamma_multiply(veil));
+        let part = span(t, 0.85, 1.5);
+        lights(&paint, r, p, 3.0 + t, 1.0, 0.8 * soft(span(t, 0.0, 0.8)) * (1.0 - soft(span(t, 0.8, bye - 0.05))));
+
+        let go = span(t, 0.0, 0.7);
+        let (from, to) = (shell::mark_at(r), r.center());
+        let (x, y) = (glide(go), soft(go));
+        let at = pos2(from.x + (to.x - from.x) * x, from.y + (to.y - from.y) * y);
+        let size = shell::logo + (104.0 - shell::logo) * soft(go);
+        if part > 0.0 {
+            let far = Vec2::splat(0.45 * size * part * part);
+            self.logo.tiles(&paint, at, size, far, 1.0 - soft(part), 1.0 - span(part, 0.0, 0.15));
+        } else {
+            self.logo.draw(&paint, at, size, 1.0);
+        }
+    }
+
     /// The last act, on top of the running app: the light fades and the logo goes to its place.
     pub fn curtain(&mut self, ctx: &egui::Context, p: &Pal) {
         let k = self.entered();
@@ -331,13 +387,13 @@ impl App {
         ctx.request_repaint();
         let r = ctx.viewport_rect();
         let paint = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::unique("curtain")));
-        let veil = 1.0 - soft(span(k, 0.0, 0.55));
+        let veil = 1.0 - soft(span(k, 0.0, 0.4));
         paint.rect_filled(r, 0, p.bg.gamma_multiply(veil));
-        lights(&paint, r, p, i.t, 1.0, i.glow * veil);
+        lights(&paint, r, p, i.clock, span(i.clock, 0.0, 2.2), i.glow * (1.0 - soft(k)));
 
         // across and up at different speeds, which bends the way there
         let (from, to) = (pos2(r.center().x, i.y), shell::mark_at(r));
-        let (x, y) = (soft(span(k, 0.0, 0.92)), glide(span(k, 0.0, 0.92)));
+        let (x, y) = (soft(span(k, 0.0, 0.7)), glide(span(k, 0.0, 0.7)));
         let at = pos2(from.x + (to.x - from.x) * x, from.y + (to.y - from.y) * y);
         self.logo.draw(&paint, at, i.size + (shell::logo - i.size) * x, 1.0);
         word(&paint, from + vec2(0.0, i.size / 2.0 + 44.0), p, 9.0, i.word * (1.0 - soft(span(k, 0.0, 0.22))));

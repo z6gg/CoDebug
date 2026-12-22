@@ -18,7 +18,7 @@ pub fn mood_text(agent: &str, m: Mood, note: &str) -> String {
         Mood::Paused => format!("{agent} is paused"),
         Mood::Limit => "Message limit reached".into(),
         Mood::NeedsYou => format!("{agent} has a question"),
-        Mood::Solved => "Solved".into(),
+        Mood::Solved => "Done".into(),
         Mood::Failed => format!("{agent} hit a problem"),
     }
 }

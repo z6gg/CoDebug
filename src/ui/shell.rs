@@ -130,12 +130,12 @@ impl App {
         let end = right.min_rect().left() - 12.0;
 
         // the logo of the intro comes by here first
-        ui.multiply_opacity(intro::span(self.entered(), 0.8, 1.0));
+        ui.multiply_opacity(intro::span(self.entered(), 0.62, 0.8));
         let mut left = ui.new_child(UiBuilder::new().max_rect(r).layout(Layout::left_to_right(Align::Center)));
         left.add_space(16.0);
         left.allocate_exact_size(vec2(26.0, 20.0), Sense::hover());
         // while the intro flies the logo here, it draws it
-        if self.intro.is_none() {
+        if self.intro.is_none() && self.bye.is_none() {
             self.logo.draw(left.painter(), mark_at(r), logo, 1.0);
         }
         left.add_space(8.0);
