@@ -1,11 +1,14 @@
 use std::sync::Arc;
 
-use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle, vec2};
+use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Shadow, Stroke, TextStyle, vec2};
 
-/// The colours of the Figma file. You are amber and your friend is blue, everywhere.
+/// Neutral greys for everything, white for the one main action. The only colours
+/// with a meaning are amber for you and blue for your friend.
 #[derive(Clone, Copy)]
 pub struct Pal {
     pub dark: bool,
+    /// around the page: title bar and sidebar
+    pub shell: Color32,
     pub bg: Color32,
     pub panel: Color32,
     pub raised: Color32,
@@ -13,6 +16,8 @@ pub struct Pal {
     pub text: Color32,
     pub muted: Color32,
     pub faint: Color32,
+    pub main: Color32,
+    pub ink: Color32,
     pub you: Color32,
     pub you_dim: Color32,
     pub friend: Color32,
@@ -21,7 +26,6 @@ pub struct Pal {
     pub ok_dim: Color32,
     pub bad: Color32,
     pub bad_dim: Color32,
-    pub ink: Color32,
 }
 
 const fn hex(n: u32) -> Color32 {
@@ -30,42 +34,46 @@ const fn hex(n: u32) -> Color32 {
 
 pub const night: Pal = Pal {
     dark: true,
-    bg: hex(0x12141c),
-    panel: hex(0x191c27),
-    raised: hex(0x222634),
-    line: hex(0x2c3142),
-    text: hex(0xeceef6),
-    muted: hex(0x98a0b8),
-    faint: hex(0x6b738c),
-    you: hex(0xffb86b),
-    you_dim: hex(0x33291f),
-    friend: hex(0x7cc4ff),
-    friend_dim: hex(0x1b2d40),
-    ok: hex(0x7fd99a),
-    ok_dim: hex(0x1a2c27),
-    bad: hex(0xff7a7a),
-    bad_dim: hex(0x33222a),
-    ink: hex(0x1b1206),
+    shell: hex(0x131315),
+    bg: hex(0x0a0a0b),
+    panel: hex(0x161618),
+    raised: hex(0x222225),
+    line: hex(0x2a2a2e),
+    text: hex(0xececef),
+    muted: hex(0xa3a3ab),
+    faint: hex(0x7d7d87),
+    main: hex(0xf2f2f4),
+    ink: hex(0x111113),
+    you: hex(0xf0b070),
+    you_dim: hex(0x2a2017),
+    friend: hex(0x8ab4f8),
+    friend_dim: hex(0x17212f),
+    ok: hex(0x81c995),
+    ok_dim: hex(0x122219),
+    bad: hex(0xf28b82),
+    bad_dim: hex(0x2c1919),
 };
 
 pub const day: Pal = Pal {
     dark: false,
-    bg: hex(0xf5f6fa),
+    shell: hex(0xf0f0f2),
+    bg: hex(0xfcfcfd),
     panel: hex(0xffffff),
-    raised: hex(0xe8ebf4),
-    line: hex(0xd3d8e6),
-    text: hex(0x1a1d29),
-    muted: hex(0x566079),
-    faint: hex(0x7a839c),
-    you: hex(0xa85400),
-    you_dim: hex(0xffeeda),
-    friend: hex(0x0f62a8),
-    friend_dim: hex(0xe0effc),
-    ok: hex(0x1b7a3d),
-    ok_dim: hex(0xe0f5e7),
-    bad: hex(0xc02f2f),
-    bad_dim: hex(0xfde6e6),
+    raised: hex(0xe6e6ea),
+    line: hex(0xdedee3),
+    text: hex(0x1b1b1f),
+    muted: hex(0x5a5a64),
+    faint: hex(0x72727c),
+    main: hex(0x1b1b1f),
     ink: hex(0xffffff),
+    you: hex(0x9a5200),
+    you_dim: hex(0xfdf0e1),
+    friend: hex(0x0b57d0),
+    friend_dim: hex(0xe8f0fe),
+    ok: hex(0x188038),
+    ok_dim: hex(0xe6f4ea),
+    bad: hex(0xc5221f),
+    bad_dim: hex(0xfce8e6),
 };
 
 pub fn reg(s: f32) -> FontId {
@@ -118,7 +126,7 @@ pub fn style(ctx: &egui::Context, p: &Pal) {
             (TextStyle::Small, reg(12.0)),
             (TextStyle::Body, reg(14.0)),
             (TextStyle::Button, med(14.0)),
-            (TextStyle::Heading, bold(26.0)),
+            (TextStyle::Heading, bold(24.0)),
             (TextStyle::Monospace, mono(13.0)),
         ]
         .into();
@@ -131,12 +139,15 @@ pub fn style(ctx: &egui::Context, p: &Pal) {
         v.window_fill = p.panel;
         v.window_stroke = Stroke::new(1.0, p.line);
         v.window_corner_radius = CornerRadius::same(14);
+        v.menu_corner_radius = CornerRadius::same(12);
+        v.popup_shadow =
+            Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(if p.dark { 120 } else { 36 }) };
         v.extreme_bg_color = p.bg;
         v.faint_bg_color = p.panel;
         v.hyperlink_color = p.friend;
         v.selection.bg_fill = p.friend.gamma_multiply(0.35);
         v.selection.stroke = Stroke::new(1.0, p.friend);
-        v.text_cursor.stroke = Stroke::new(2.0, p.you);
+        v.text_cursor.stroke = Stroke::new(1.5, p.text);
         let w = &mut v.widgets;
         for (x, fill, ink) in [
             (&mut w.noninteractive, p.panel, p.text),
@@ -149,7 +160,7 @@ pub fn style(ctx: &egui::Context, p: &Pal) {
             x.weak_bg_fill = fill;
             x.fg_stroke = Stroke::new(1.0, ink);
             x.bg_stroke = Stroke::new(1.0, p.line);
-            x.corner_radius = CornerRadius::same(8);
+            x.corner_radius = CornerRadius::same(9);
             x.expansion = 0.0;
         }
     });

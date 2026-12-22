@@ -7,6 +7,7 @@ mod parts;
 mod run;
 mod session;
 mod settings;
+mod shell;
 mod text;
 mod theme;
 mod wire;
@@ -37,15 +38,6 @@ pub enum Tab {
     History,
     Settings,
 }
-
-const tabs: [(Tab, &str, &str); 6] = [
-    (Tab::Session, ic::CHAT_CIRCLE_DOTS, "Session"),
-    (Tab::Files, ic::FOLDER, "Files"),
-    (Tab::Changes, ic::GIT_DIFF, "Changes"),
-    (Tab::Run, ic::TERMINAL_WINDOW, "Run"),
-    (Tab::History, ic::CLOCK_COUNTER_CLOCKWISE, "History"),
-    (Tab::Settings, ic::GEAR_SIX, "Settings"),
-];
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Relay {
@@ -84,7 +76,10 @@ pub struct App {
     diff_at: f64,
     pick: usize,
     armed: Option<(String, f64)>,
-    log_at: usize,
+    pub log_at: usize,
+    /// when to read the saved sessions again, after one was started or ended
+    reload: f64,
+    was_live: bool,
     task: Option<(Kind, Job)>,
     typed: String,
     consent: Option<Kind>,
@@ -135,6 +130,8 @@ impl App {
             pick: 0,
             armed: None,
             log_at: 0,
+            reload: 0.0,
+            was_live: false,
             task: None,
             typed: String::new(),
             consent: None,
@@ -317,6 +314,19 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
         }
         self.asks = wants;
+        self.pulses.retain(|(t, _)| now - t < wire::flight);
+        let live = st.phase == Phase::Live;
+        if live != self.was_live {
+            self.was_live = live;
+            self.reload = now + 0.6;
+            ctx.request_repaint_after_secs(0.7);
+        }
+        if self.logs.is_none() || self.reload > 0.0 && now > self.reload {
+            self.reload = 0.0;
+            if self.probe {
+                self.logs = Some(store::logs());
+            }
+        }
         drop(st);
 
         if self.probe {
@@ -330,36 +340,6 @@ impl App {
         if ctx.input(|i| i.viewport().close_requested()) && !self.leaving && self.files.dirty() > 0 {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.leaving = true;
-        }
-    }
-
-    fn rail(&mut self, ui: &mut Ui, p: &Pal, now: f64) {
-        ui.spacing_mut().item_spacing.y = 6.0;
-        for (tab, icon, name) in tabs {
-            let on = self.tab == tab;
-            let (r, res) = ui.allocate_exact_size(vec2(60.0, 56.0), Sense::click());
-            res.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::Tab, true, on, name));
-            let hot = ui.ctx().animate_bool_with_time(res.id, on || res.hovered(), 0.12);
-            let sel = ui.ctx().animate_bool_with_time(res.id.with("on"), on, 0.16);
-            let fill = p.raised.gamma_multiply(sel.max(hot * 0.55));
-            ui.painter().rect_filled(r, 10, fill);
-            if res.has_focus() {
-                ui.painter().rect_stroke(r, 10, egui::Stroke::new(2.0, p.friend), egui::StrokeKind::Inside);
-            }
-            let ink = parts::mix(p.muted, p.text, hot);
-            ui.painter().text(r.center() - vec2(0.0, 9.0), Align2::CENTER_CENTER, icon, reg(21.0), ink);
-            let font = if on { med(11.0) } else { reg(11.0) };
-            ui.painter().text(r.center() + vec2(0.0, 14.0), Align2::CENTER_CENTER, name, font, ink);
-            if tab == Tab::Session && self.asks > 0 && !on {
-                ui.painter().circle_filled(r.right_top() + vec2(-14.0, 12.0), 5.0, p.you);
-            }
-            if res.on_hover_cursor(CursorIcon::PointingHand).clicked() && !on {
-                self.tab = tab;
-                self.tab_at = now;
-                if tab == Tab::History {
-                    self.logs = None;
-                }
-            }
         }
     }
 
@@ -531,24 +511,24 @@ impl eframe::App for App {
         self.tick(&ctx, now);
         let p = self.pal();
         let still = self.cfg.still;
-        Panel::left("rail")
-            .exact_size(76.0)
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(Frame::new().fill(p.panel).inner_margin(egui::Margin::symmetric(8, 12)))
-            .show(ui, |ui| self.rail(ui, &p, now));
-        Panel::top("wire")
-            .exact_size(84.0)
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(Frame::new().fill(p.panel).inner_margin(egui::Margin::symmetric(24, 0)))
-            .show(ui, |ui| {
-                let ready = self.ready_text();
-                let shared = self.core.state.clone();
-                let st = shared.lock().unwrap();
-                wire::show(ui, &p, &st, &ready, &mut self.pulses, still);
+        let open = ease(ctx.animate_bool_with_time(egui::Id::unique("side-open"), self.cfg.side, if still { 0.0 } else { 0.2 }));
+        ui.painter().rect_filled(ui.max_rect(), 0, p.shell);
+        let bare = |p: Panel| p.resizable(false).show_separator_line(false).frame(Frame::NONE);
+        bare(Panel::top("title").exact_size(shell::tall)).show(ui, |ui| self.title_bar(ui, &p, open));
+        if open > 0.0 {
+            bare(Panel::left("side").exact_size(shell::side * open)).show(ui, |ui| {
+                // slides out as one piece instead of being squeezed
+                let r = ui.max_rect();
+                ui.set_clip_rect(r);
+                let at = r.left_top() - vec2(shell::side * (1.0 - open), 0.0);
+                let r = egui::Rect::from_min_size(at, vec2(shell::side, r.height()));
+                let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(r));
+                self.sidebar(&mut inner, &p, now);
             });
-        egui::CentralPanel::no_frame().frame(Frame::new().fill(p.bg)).show(ui, |ui| {
+        }
+        let gap = egui::Margin { left: (8.0 * (1.0 - open)) as i8, right: 8, top: 0, bottom: 8 };
+        let page = Frame::new().fill(p.bg).stroke(egui::Stroke::new(1.0, p.line)).corner_radius(12).outer_margin(gap);
+        egui::CentralPanel::no_frame().frame(page).show(ui, |ui| {
             let t = if still { 1.0 } else { ease((now - self.tab_at) as f32 / 0.22) };
             if t < 1.0 {
                 ui.set_opacity(t);
@@ -573,6 +553,7 @@ impl eframe::App for App {
             }
         });
         self.popups(&ctx, &p, now);
+        shell::edges(&ctx);
     }
 
     fn on_exit(&mut self) {

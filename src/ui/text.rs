@@ -2,7 +2,7 @@
 //! shapes but does not reorder.
 
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
-use eframe::egui::{Align, Color32, FontId, Frame, Label, Layout, ScrollArea, Ui};
+use eframe::egui::{Align, Color32, FontId, Frame, Label, Layout, ScrollArea, Stroke, Ui};
 
 use super::theme::{Pal, bold, mono, reg};
 
@@ -71,7 +71,7 @@ fn inline(p: &Pal, s: &str, color: Color32, size: f32) -> LayoutJob {
     };
     for (i, part) in s.split('`').enumerate() {
         if i % 2 == 1 {
-            job.append(part, 0.0, fmt(mono(size - 1.0), p.bg.gamma_multiply(0.7)));
+            job.append(part, 0.0, fmt(mono(size - 1.0), p.raised));
             continue;
         }
         for (j, t) in part.split("**").enumerate() {
@@ -108,7 +108,7 @@ pub fn body(ui: &mut Ui, p: &Pal, s: &str) {
         }
         // the first line of a fence is the language name
         let code = part.split_once('\n').map_or(part, |x| x.1).trim_end();
-        Frame::new().fill(p.bg).corner_radius(8).inner_margin(10).show(ui, |ui| {
+        Frame::new().fill(p.shell).stroke(Stroke::new(1.0, p.line)).corner_radius(10).inner_margin(12).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ScrollArea::horizontal().id_salt(("fence", i)).show(ui, |ui| {
                 let job = LayoutJob::simple(code.to_owned(), mono(13.0), p.text, f32::INFINITY);
@@ -118,10 +118,30 @@ pub fn body(ui: &mut Ui, p: &Pal, s: &str) {
     }
 }
 
-/// A guess at how wide a message wants to be, so short ones get small bubbles.
-pub fn width(s: &str, max: f32) -> f32 {
-    let n = s.lines().map(|l| l.chars().count()).max().unwrap_or(0) as f32;
-    (n * 7.8 + 36.0).clamp(150.0, max.max(150.0))
+/// How wide a message is drawn, up to `max`.
+pub fn width(ui: &Ui, s: &str, max: f32) -> f32 {
+    let wide = |l: &str| ui.painter().layout_no_wrap(l.to_owned(), reg(14.0), Color32::WHITE).size().x + 4.0;
+    if s.contains("```") {
+        return max;
+    }
+    s.lines().map(wide).fold(60.0, f32::max).min(max)
+}
+
+/// A title for a place with one short line, in the order it is drawn.
+pub fn one(s: &str) -> String {
+    let l = s.lines().next().unwrap_or_default();
+    if !rtl(l) {
+        return l.to_owned();
+    }
+    let (mut n, mut words) = (0, vec![]);
+    for w in l.split_whitespace() {
+        n += w.chars().count() + 1;
+        if n > 36 {
+            break;
+        }
+        words.push(w);
+    }
+    visual(&words)
 }
 
 #[cfg(test)]

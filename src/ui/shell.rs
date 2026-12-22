@@ -1,0 +1,247 @@
+//! Everything around the page: our own title bar, the sidebar and the window edges.
+
+use eframe::egui::{
+    self, Align, Align2, Color32, CursorIcon, Frame, Id, Layout, Panel, PointerButton, Pos2, Rect, ResizeDirection as Dir,
+    ScrollArea, Sense, Stroke, Ui, UiBuilder, ViewportCommand, WidgetInfo, accesskit::Role, pos2, vec2,
+};
+use egui_phosphor::regular as ic;
+
+use super::parts::{Look, btn, cut, icon_btn, mix, nav, say};
+use super::theme::{Pal, med, reg};
+use super::{App, Relay, Tab, history};
+use crate::core::{Do, Phase};
+
+pub const side: f32 = 248.0;
+pub const tall: f32 = 46.0;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Win {
+    Min,
+    Max,
+    Close,
+}
+
+fn win_btn(ui: &mut Ui, p: &Pal, w: Win, big: bool) -> bool {
+    let (r, res) = ui.allocate_exact_size(vec2(46.0, tall), Sense::click());
+    let name = match w {
+        Win::Min => "Minimize",
+        Win::Max if big => "Restore",
+        Win::Max => "Maximize",
+        Win::Close => "Close window",
+    };
+    res.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+    let hot = ui.ctx().animate_bool_with_time(res.id, res.hovered(), 0.1);
+    let (fill, ink) = if w == Win::Close { (Color32::from_rgb(196, 43, 28), Color32::WHITE) } else { (p.raised, p.text) };
+    let paint = ui.painter();
+    paint.rect_filled(r, 0, fill.gamma_multiply(hot));
+    let line = Stroke::new(1.0, mix(p.muted, ink, hot));
+    let c = r.center().round() + vec2(0.5, 0.5);
+    let k = 5.0;
+    match w {
+        Win::Min => {
+            paint.line_segment([c - vec2(k, 0.0), c + vec2(k, 0.0)], line);
+        }
+        Win::Max if big => {
+            let sq = |at: Pos2| Rect::from_center_size(at, vec2(8.0, 8.0));
+            paint.rect_stroke(sq(c + vec2(1.0, -1.0)), 2, line, egui::StrokeKind::Middle);
+            paint.rect(sq(c + vec2(-1.0, 1.0)), 2, mix(p.shell, fill, hot), line, egui::StrokeKind::Middle);
+        }
+        Win::Max => {
+            paint.rect_stroke(Rect::from_center_size(c, vec2(10.0, 10.0)), 2, line, egui::StrokeKind::Middle);
+        }
+        Win::Close => {
+            paint.line_segment([c - vec2(k, k), c + vec2(k, k)], line);
+            paint.line_segment([c + vec2(-k, k), c + vec2(k, -k)], line);
+        }
+    }
+    res.clicked()
+}
+
+/// Without the system frame the edges have to be made draggable by hand.
+pub fn edges(ctx: &egui::Context) {
+    let (at, press, big) =
+        ctx.input(|i| (i.pointer.hover_pos(), i.pointer.primary_pressed(), i.viewport().maximized == Some(true)));
+    let Some(at) = at.filter(|_| !big) else { return };
+    let (r, m) = (ctx.viewport_rect(), 5.0);
+    let (n, s) = (at.y < r.top() + m, at.y > r.bottom() - m);
+    let (w, e) = (at.x < r.left() + m, at.x > r.right() - m);
+    let (dir, cur) = match (n, s, w, e) {
+        (true, _, true, _) => (Dir::NorthWest, CursorIcon::ResizeNwSe),
+        (true, _, _, true) => (Dir::NorthEast, CursorIcon::ResizeNeSw),
+        (_, true, true, _) => (Dir::SouthWest, CursorIcon::ResizeNeSw),
+        (_, true, _, true) => (Dir::SouthEast, CursorIcon::ResizeNwSe),
+        (true, ..) => (Dir::North, CursorIcon::ResizeVertical),
+        (_, true, ..) => (Dir::South, CursorIcon::ResizeVertical),
+        (_, _, true, _) => (Dir::West, CursorIcon::ResizeHorizontal),
+        (.., true) => (Dir::East, CursorIcon::ResizeHorizontal),
+        _ => return,
+    };
+    ctx.set_cursor_icon(cur);
+    if press {
+        ctx.send_viewport_cmd(ViewportCommand::BeginResize(dir));
+    }
+}
+
+impl App {
+    pub fn title_bar(&mut self, ui: &mut Ui, p: &Pal, open: f32) {
+        let r = ui.max_rect();
+        let ctx = ui.ctx().clone();
+        let big = ui.input(|i| i.viewport().maximized == Some(true));
+        let grab = ui.interact(r, Id::unique("title-bar"), Sense::click_and_drag());
+        if grab.double_clicked() {
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(!big));
+        } else if grab.drag_started_by(PointerButton::Primary) {
+            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+        }
+
+        let mut right = ui.new_child(UiBuilder::new().max_rect(r).layout(Layout::right_to_left(Align::Center)));
+        right.spacing_mut().item_spacing.x = 0.0;
+        if win_btn(&mut right, p, Win::Close, big) {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+        if win_btn(&mut right, p, Win::Max, big) {
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(!big));
+        }
+        if win_btn(&mut right, p, Win::Min, big) {
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+        }
+        right.add_space(8.0);
+        if self.live() {
+            if btn(&mut right, p, Look::Bad, "", "End session").clicked() {
+                self.core.act(Do::End);
+            }
+            right.add_space(10.0);
+        }
+        self.link_word(&mut right, p);
+        let end = right.min_rect().left() - 12.0;
+
+        let mut left = ui.new_child(UiBuilder::new().max_rect(r).layout(Layout::left_to_right(Align::Center)));
+        left.add_space(16.0);
+        let (mark, _) = left.allocate_exact_size(vec2(26.0, 20.0), Sense::hover());
+        // the app's sign: two screens and the line between them
+        let paint = left.painter();
+        for (x, c) in [(0.0, p.you), (16.0, p.friend)] {
+            let b = Rect::from_min_size(mark.left_top() + vec2(x, 5.0), vec2(10.0, 9.0));
+            paint.rect_stroke(b, 3, Stroke::new(1.8, c), egui::StrokeKind::Inside);
+        }
+        let y = mark.top() + 9.5;
+        paint.line_segment([pos2(mark.left() + 10.0, y), pos2(mark.left() + 16.0, y)], Stroke::new(1.8, p.muted));
+        left.add_space(8.0);
+        let word = if self.cfg.side { "Hide sidebar" } else { "Show sidebar" };
+        if icon_btn(&mut left, p, ic::SIDEBAR_SIMPLE, word).clicked() {
+            self.cfg.side = !self.cfg.side;
+        }
+
+        let x = (left.min_rect().right() + 14.0).max(r.left() + side * open + 14.0);
+        let dir = self.folder().and_then(|d| Some(d.file_name()?.to_string_lossy().into_owned()));
+        let page = match self.tab {
+            Tab::Session => match self.core.state.lock().unwrap().task.as_str() {
+                "" => "New session".to_owned(),
+                t => t.to_owned(),
+            },
+            Tab::Files => "Files".into(),
+            Tab::Changes => "Changes".into(),
+            Tab::Run => "Run".into(),
+            Tab::History => self.logs.iter().flatten().nth(self.log_at).map_or("Past session".into(), |l| l.task.clone()),
+            Tab::Settings => "Settings".into(),
+        };
+        let paint = ui.painter();
+        let mut x = x;
+        if let Some(d) = dir.filter(|_| self.tab != Tab::Settings) {
+            x = cut(paint, pos2(x, r.center().y), (end - x) * 0.4, &d, reg(13.5), p.muted).right() + 8.0;
+            x = cut(paint, pos2(x, r.center().y), 12.0, "/", reg(13.5), p.faint).right() + 8.0;
+        }
+        cut(paint, pos2(x, r.center().y), end - x, &page, med(13.5), p.text);
+    }
+
+    /// How we are connected, in a few words.
+    fn link_word(&mut self, ui: &mut Ui, p: &Pal) {
+        let (word, c) = {
+            let s = self.core.state.lock().unwrap();
+            match (&s.phase, &s.path) {
+                (Phase::Live, _) if !s.up => ("Reconnecting".to_owned(), p.bad),
+                (Phase::Live, Some((l, ms))) => (format!("{l}, {ms} ms"), p.ok),
+                (Phase::Live, None) => ("Connected".into(), p.ok),
+                _ => match *self.relay.lock().unwrap() {
+                    Relay::Checking => ("Checking".into(), p.faint),
+                    Relay::Ok(_) => ("Online".into(), p.ok),
+                    Relay::Down => ("Offline".into(), p.bad),
+                },
+            }
+        };
+        let g = ui.painter().layout_no_wrap(word.clone(), reg(12.5), p.muted);
+        let (r, res) = ui.allocate_exact_size(vec2(g.size().x + 32.0, 28.0), Sense::click());
+        res.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Connection: {word}")));
+        let hot = ui.ctx().animate_bool_with_time(res.id, res.hovered() || res.has_focus(), 0.12);
+        ui.painter().rect_filled(r, 9, p.raised.gamma_multiply(hot));
+        ui.painter().circle_filled(pos2(r.left() + 12.0, r.center().y), 3.5, c);
+        ui.painter().galley(pos2(r.left() + 22.0, r.center().y - g.size().y / 2.0), g, p.muted);
+        if res.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            self.go_to(Tab::Settings, ui.input(|i| i.time));
+        }
+    }
+
+    pub fn go_to(&mut self, t: Tab, now: f64) {
+        if self.tab != t {
+            (self.tab, self.tab_at) = (t, now);
+        }
+    }
+
+    pub fn sidebar(&mut self, ui: &mut Ui, p: &Pal, now: f64) {
+        Panel::bottom("side-foot")
+            .exact_size(50.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 6, bottom: 10 }))
+            .show(ui, |ui| {
+                if nav(ui, p, ic::GEAR_SIX, "Settings", "", self.tab == Tab::Settings, false) {
+                    self.go_to(Tab::Settings, now);
+                }
+            });
+        egui::CentralPanel::no_frame().frame(Frame::new().inner_margin(egui::Margin::symmetric(10, 2))).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let idle = self.core.state.lock().unwrap().phase == Phase::Idle;
+            let (icon, name) = if idle { (ic::PLUS, "New session") } else { (ic::CHAT_CIRCLE_DOTS, "Current session") };
+            let on = self.tab == Tab::Session;
+            if nav(ui, p, icon, name, "", on, self.asks > 0 && !on) {
+                self.go_to(Tab::Session, now);
+            }
+            let n = self.changes.lock().unwrap().len();
+            let count = if n > 0 { n.to_string() } else { String::new() };
+            for (t, icon, name, note) in [
+                (Tab::Files, ic::FOLDER, "Files", ""),
+                (Tab::Changes, ic::GIT_DIFF, "Changes", count.as_str()),
+                (Tab::Run, ic::TERMINAL_WINDOW, "Run", ""),
+            ] {
+                if nav(ui, p, icon, name, note, self.tab == t, false) {
+                    self.go_to(t, now);
+                }
+            }
+            ui.add_space(18.0);
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+            ui.painter().text(pos2(r.left() + 11.0, r.center().y), Align2::LEFT_CENTER, "Past sessions", med(12.5), p.faint);
+            let mut hit = None;
+            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                let logs = self.logs.as_deref().unwrap_or_default();
+                if logs.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.add_space(9.0);
+                        say(ui, "None yet", reg(13.0), p.faint);
+                    });
+                }
+                for (n, l) in logs.iter().enumerate() {
+                    let on = self.tab == Tab::History && self.log_at == n;
+                    ui.push_id(l.at, |ui| {
+                        if nav(ui, p, "", &l.task, &history::ago(l.at), on, false) {
+                            hit = Some(n);
+                        }
+                    });
+                }
+            });
+            if let Some(n) = hit {
+                self.log_at = n;
+                (self.tab, self.tab_at) = (Tab::History, now);
+            }
+        });
+    }
+}

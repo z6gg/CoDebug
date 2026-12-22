@@ -1,103 +1,123 @@
 use eframe::egui::{
-    self, Align, CursorIcon, Frame, Label, Layout, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo,
-    accesskit::Role, pos2, vec2,
+    self, Align, Frame, Key, Label, Layout, Popup, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, UiBuilder, vec2,
 };
 use egui_phosphor::regular as ic;
 
-use super::parts::{Look, boxed, btn, btn_on, card, edit, field, mix, say, title};
+use super::parts::{Look, btn, btn_on, card, chip, column, composer, edit, pick, say, title};
 use super::theme::{Pal, bold, med, mono, reg};
 use super::{App, Relay};
-use crate::agent::{Kind, Status, kinds};
+use crate::agent::{Access, Status, kinds};
 use crate::core::{Do, Phase};
 use crate::net;
+
+pub const access: [(Access, &str, &str); 3] = [
+    (Access::Read, "Read only", "It reads files, but never edits or runs anything"),
+    (Access::Ask, "Ask me", "You approve edits and commands, unless your agent already allows them"),
+    (Access::Edit, "Edit freely", "Edits in the project are allowed, commands still ask"),
+];
+
+pub fn status_word(s: &Status) -> &'static str {
+    match s {
+        Status::Checking => "Checking",
+        Status::Ready => "Ready",
+        Status::SignIn => "Sign in needed",
+        Status::Missing => "Not installed",
+    }
+}
 
 impl App {
     pub fn home_page(&mut self, ui: &mut Ui, p: &Pal) {
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            Frame::new().inner_margin(egui::Margin::symmetric(40, 32)).show(ui, |ui| {
-                let all = ui.available_width();
-                let left = ((all - 40.0) * 0.6).clamp(420.0, 660.0);
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 40.0;
-                    ui.vertical(|ui| {
-                        ui.set_width(left);
-                        self.start_form(ui, p);
+            ui.add_space(((ui.available_height() - 470.0) * 0.45).max(28.0));
+            Frame::new().inner_margin(egui::Margin::symmetric(24, 0)).show(ui, |ui| {
+                column(ui, 700.0, |ui| {
+                    ui.vertical_centered(|ui| {
+                        say(ui, "What are we debugging?", bold(28.0), p.text);
+                        say(ui, "Your agent and your friend's agent solve it together, across both PCs.", reg(14.5), p.muted);
                     });
-                    ui.vertical(|ui| {
-                        ui.set_width((all - 40.0 - left).clamp(260.0, 420.0));
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        self.join_form(ui, p);
-                        ui.add_space(8.0);
-                        self.ways_card(ui, p, "Ways to connect");
-                    });
+                    ui.add_space(16.0);
+                    self.start_form(ui, p);
+                    ui.add_space(30.0);
+                    self.join_form(ui, p);
+                    ui.add_space(18.0);
+                    self.reach(ui, p);
                 });
             });
         });
     }
 
     fn start_form(&mut self, ui: &mut Ui, p: &Pal) {
-        ui.spacing_mut().item_spacing = vec2(10.0, 8.0);
-        title(ui, p, "Start a session");
-        say(ui, "Your agent and your friend's agent share one private link and debug across both PCs.", reg(15.0), p.muted);
         if let Some(e) = self.core.state.lock().unwrap().err.clone() {
-            ui.add_space(6.0);
-            Frame::new().fill(p.bad_dim).corner_radius(8).inner_margin(12).show(ui, |ui| {
+            Frame::new().fill(p.bad_dim).corner_radius(12).inner_margin(14).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 say(ui, &e, reg(14.0), p.bad);
             });
         }
-        ui.add_space(14.0);
-        say(ui, "Your agent", med(14.0), p.text);
-        let w = (ui.available_width() - 20.0) / 3.0;
-        ui.horizontal(|ui| {
-            for k in kinds {
-                self.agent_card(ui, p, k, w);
-            }
-        });
-        let k = self.cfg.kind;
-        match self.agent_status(k) {
-            Status::Missing => {
-                if btn(ui, p, Look::Plain, ic::DOWNLOAD_SIMPLE, &format!("Install {}", k.name())).clicked() {
-                    self.consent = Some(k);
-                }
-            }
-            Status::SignIn => {
-                if btn(ui, p, Look::Plain, ic::SIGN_IN, &format!("Sign in to {}", k.name())).clicked() {
-                    self.sign_in(k);
-                }
-            }
-            _ => {}
-        }
-        ui.add_space(14.0);
-        say(ui, "Project folder", med(14.0), p.text);
-        ui.horizontal(|ui| {
-            let wide = ui.available_width() - 152.0;
-            field(ui, p, "dir", &mut self.cfg.dir, "The app you are debugging", wide);
-            if btn(ui, p, Look::Plain, ic::FOLDER, "Choose folder").clicked() {
-                self.choose_folder();
-            }
-        });
-        ui.add_space(14.0);
-        say(ui, "What is broken?", med(14.0), p.text);
         let id = egui::Id::unique("task");
-        boxed(ui, p, id, |ui| {
-            ui.set_width(ui.available_width());
+        let why = self.missing(true);
+        composer(ui, p, id, |ui| {
             let e =
                 edit(TextEdit::multiline(&mut self.cfg.task), p, "Say what happens, on whose PC, and what should happen instead");
-            ui.add(e.id(id).desired_rows(4).desired_width(f32::INFINITY));
+            let e = e.frame(Frame::NONE.inner_margin(egui::Margin::symmetric(6, 6)));
+            ui.add(e.id(id).desired_rows(3).desired_width(f32::INFINITY));
+            ui.horizontal(|ui| {
+                let dir = self.folder().and_then(|d| Some(d.file_name()?.to_string_lossy().into_owned()));
+                let c = chip(ui, p, ic::FOLDER, dir.as_deref().unwrap_or("Choose folder"), false);
+                if c.on_hover_text(if dir.is_some() { &self.cfg.dir } else { "The project you are debugging" }).clicked() {
+                    self.choose_folder();
+                }
+                self.agent_menu(ui, p);
+                self.access_menu(ui, p);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let b = btn_on(ui, p, Look::Main, "", "Start session", why.is_none());
+                    let hit = b.clicked();
+                    if let Some(w) = why {
+                        b.on_hover_text(w);
+                    }
+                    if hit && let Some(g) = self.go() {
+                        self.core.act(Do::Host(g, self.cfg.task.trim().into()));
+                    }
+                });
+            });
         });
-        ui.add_space(14.0);
-        let why = self.missing(true);
-        ui.horizontal(|ui| {
-            if btn_on(ui, p, Look::Main, ic::PLAY, "Start session", why.is_none()).clicked()
-                && let Some(g) = self.go()
-            {
-                self.core.act(Do::Host(g, self.cfg.task.trim().into()));
-            }
-            if let Some(w) = why {
-                say(ui, w, reg(13.0), p.faint);
-            }
-        });
+        self.agent_help(ui, p);
+    }
+
+    /// What is in the way when the chosen agent can't be used yet, and the button that fixes it.
+    fn agent_help(&mut self, ui: &mut Ui, p: &Pal) {
+        let k = self.cfg.kind;
+        let (what, icon, word) = match self.agent_status(k) {
+            Status::Missing => ("is not installed on this PC", ic::DOWNLOAD_SIMPLE, "Install"),
+            Status::SignIn => ("needs you to sign in", ic::SIGN_IN, "Sign in"),
+            _ => return,
+        };
+        ui.add_space(2.0);
+        Frame::new().stroke(Stroke::new(1.0, p.line)).corner_radius(14).inner_margin(egui::Margin::symmetric(16, 9)).show(
+            ui,
+            |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    say(ui, &format!("{} {what}", k.name()), reg(13.5), p.muted);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if btn(
+                            ui,
+                            p,
+                            Look::Plain,
+                            icon,
+                            &format!("{word} {}", if word == "Install" { k.name() } else { "to continue" }),
+                        )
+                        .clicked()
+                        {
+                            if word == "Install" {
+                                self.consent = Some(k);
+                            } else {
+                                self.sign_in(k);
+                            }
+                        }
+                    });
+                });
+            },
+        );
     }
 
     fn missing(&self, host: bool) -> Option<&'static str> {
@@ -113,55 +133,86 @@ impl App {
         None
     }
 
-    fn agent_card(&mut self, ui: &mut Ui, p: &Pal, k: Kind, w: f32) {
-        let (r, res) = ui.allocate_exact_size(vec2(w, 72.0), Sense::click());
-        let on = self.cfg.kind == k;
-        res.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, k.name()));
-        let t = ui.ctx().animate_bool_with_time(res.id, on, 0.16);
-        let hot = ui.ctx().animate_bool_with_time(res.id.with("hot"), res.hovered() || res.has_focus(), 0.12);
-        let fill = mix(mix(p.panel, p.raised, hot), p.you_dim, t);
-        ui.painter().rect(r, 10, fill, Stroke::new(1.0, mix(p.line, p.you, t)), StrokeKind::Inside);
-        let (word, ink) = match self.agent_status(k) {
-            Status::Checking => ("Checking", p.faint),
-            Status::Ready => ("Ready", p.ok),
-            Status::SignIn => ("Sign in needed", p.muted),
-            Status::Missing => ("Not installed", p.muted),
-        };
-        let x = r.left() + 16.0;
-        ui.painter().text(pos2(x, r.center().y - 11.0), egui::Align2::LEFT_CENTER, k.name(), bold(15.0), p.text);
-        ui.painter().text(pos2(x, r.center().y + 12.0), egui::Align2::LEFT_CENTER, word, reg(13.0), ink);
-        if res.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-            self.cfg.kind = k;
-        }
+    fn agent_menu(&mut self, ui: &mut Ui, p: &Pal) {
+        let c = chip(ui, p, ic::ROBOT, self.cfg.kind.name(), true);
+        Popup::menu(&c).gap(6.0).show(|ui| {
+            for k in kinds {
+                if pick(ui, p, k.name(), status_word(&self.agent_status(k)), k == self.cfg.kind) {
+                    self.cfg.kind = k;
+                }
+            }
+        });
+    }
+
+    pub fn access_menu(&mut self, ui: &mut Ui, p: &Pal) {
+        let c = chip(ui, p, ic::LOCK_SIMPLE, access[self.cfg.access as usize].1, true);
+        Popup::menu(&c).gap(6.0).show(|ui| {
+            for (a, name, hint) in access {
+                if pick(ui, p, name, hint, a == self.cfg.access) {
+                    self.cfg.access = a;
+                    self.core.act(Do::Access(a));
+                }
+            }
+        });
     }
 
     fn join_form(&mut self, ui: &mut Ui, p: &Pal) {
-        card(ui, p, |ui| {
-            say(ui, "Join a friend", bold(17.0), p.text);
-            say(ui, "Paste the invite code they sent you.", reg(14.0), p.muted);
-            ui.add_space(4.0);
-            let w = ui.available_width();
-            field(ui, p, "code", &mut self.code_in, "cd1-", w);
-            let ok = net::valid(&self.code_in);
-            let why = self.missing(false);
-            ui.add_space(2.0);
-            if btn_on(ui, p, if ok { Look::Main } else { Look::Plain }, ic::PLUGS_CONNECTED, "Join session", ok && why.is_none())
-                .clicked()
-                && let Some(g) = self.go()
-            {
-                self.core.act(Do::Join(g, std::mem::take(&mut self.code_in)));
+        say(ui, "Or join a friend", med(13.5), p.muted);
+        let id = egui::Id::unique("code");
+        let (ok, why) = (net::valid(&self.code_in), self.missing(false));
+        Frame::new()
+            .fill(p.panel)
+            .stroke(Stroke::new(1.0, p.line))
+            .corner_radius(16)
+            .inner_margin(egui::Margin { left: 16, right: 8, top: 7, bottom: 7 })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let look = if ok { Look::Main } else { Look::Plain };
+                    let hit = btn_on(ui, p, look, "", "Join session", ok && why.is_none()).clicked();
+                    let e = edit(TextEdit::singleline(&mut self.code_in), p, "Paste the invite code they sent you");
+                    let r = ui.add(e.id(id).desired_width(f32::INFINITY));
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    if (hit || enter && ok && why.is_none())
+                        && let Some(g) = self.go()
+                    {
+                        self.core.act(Do::Join(g, std::mem::take(&mut self.code_in)));
+                    }
+                });
+            });
+        match why {
+            _ if self.code_in.is_empty() => {}
+            _ if !ok => {
+                say(ui, "That is not a whole invite code yet.", reg(13.0), p.bad);
             }
-            match why {
-                _ if self.code_in.is_empty() => {}
-                _ if !ok => {
-                    say(ui, "That is not a whole invite code yet.", reg(13.0), p.bad);
-                }
-                Some(w) => {
-                    say(ui, w, reg(13.0), p.faint);
-                }
-                None => {}
+            Some(w) => {
+                say(ui, w, reg(13.0), p.muted);
             }
-        });
+            None => {}
+        }
+    }
+
+    /// One line that says how a friend can get through to this PC.
+    fn reach(&self, ui: &mut Ui, p: &Pal) {
+        let relay = *self.relay.lock().unwrap();
+        let mut names: Vec<&str> = if matches!(relay, Relay::Ok(_)) { vec!["the internet"] } else { vec![] };
+        for (n, _) in &self.ways {
+            if !names.contains(n) && *n != "Direct" {
+                names.push(if *n == "Local network" { "your Wi-Fi" } else { n });
+            }
+        }
+        let list = match names.as_slice() {
+            [] => String::new(),
+            [a] => (*a).to_owned(),
+            [a @ .., z] => format!("{} and {z}", a.join(", ")),
+        };
+        let (s, c) = match relay {
+            Relay::Checking => ("Checking your connection".to_owned(), p.faint),
+            Relay::Ok(_) => (format!("Friends can reach you over {list}"), p.faint),
+            Relay::Down if names.is_empty() => ("No connection. Check your internet, then look in Settings".into(), p.bad),
+            Relay::Down => (format!("The internet relay is blocked here, but {list} can still work"), p.you),
+        };
+        ui.vertical_centered(|ui| say(ui, &s, reg(12.5), c));
     }
 
     pub fn ways_card(&mut self, ui: &mut Ui, p: &Pal, name: &str) {
@@ -205,11 +256,16 @@ impl App {
     }
 
     pub fn wait_page(&mut self, ui: &mut Ui, p: &Pal, phase: &Phase, now: f64) {
-        ui.add_space((ui.available_height() - 330.0).max(20.0) / 2.0);
+        ui.add_space((ui.available_height() - 420.0).max(20.0) / 2.0);
         ui.horizontal(|ui| {
             ui.add_space((ui.available_width() - 560.0).max(0.0) / 2.0);
             ui.vertical(|ui| {
                 ui.set_width(560.0);
+                let (r, _) = ui.allocate_exact_size(vec2(560.0, 64.0), Sense::hover());
+                let ready = self.ready_text();
+                let mut wire = ui.new_child(UiBuilder::new().max_rect(r));
+                super::wire::show(&mut wire, p, &self.core.state.lock().unwrap(), &ready, &[], self.cfg.still);
+                ui.add_space(28.0);
                 match phase {
                     Phase::Inviting { code, relay } => {
                         title(ui, p, "Send this code to your friend");

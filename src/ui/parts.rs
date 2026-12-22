@@ -1,8 +1,9 @@
 //! The handful of widgets everything is built from.
 
+use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::{
-    self, Align2, Color32, CursorIcon, Frame, Label, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, TextEdit,
-    Ui, WidgetInfo, accesskit::Role, pos2, vec2,
+    self, Align2, Color32, CursorIcon, FontId, Frame, Label, Painter, Pos2, Rect, Response, RichText, Sense, Shape, Stroke,
+    StrokeKind, TextEdit, Ui, WidgetInfo, accesskit::Role, pos2, vec2,
 };
 use egui_phosphor::regular as ic;
 
@@ -32,7 +33,7 @@ pub fn btn(ui: &mut Ui, p: &Pal, look: Look, icon: &str, label: &str) -> Respons
 
 pub fn btn_on(ui: &mut Ui, p: &Pal, look: Look, icon: &str, label: &str, on: bool) -> Response {
     let (fill, hot_fill, line, ink) = match look {
-        Look::Main => (p.you, mix(p.you, p.text, 0.18), Color32::TRANSPARENT, p.ink),
+        Look::Main => (p.main, mix(p.main, p.bg, 0.14), Color32::TRANSPARENT, p.ink),
         Look::Plain => (p.raised, p.line, p.line, p.text),
         Look::Quiet => (Color32::TRANSPARENT, p.raised, Color32::TRANSPARENT, p.muted),
         Look::Bad => (Color32::TRANSPARENT, p.bad_dim, p.line, p.bad),
@@ -40,12 +41,12 @@ pub fn btn_on(ui: &mut Ui, p: &Pal, look: Look, icon: &str, label: &str, on: boo
     let fade = if on { 1.0 } else { 0.4 };
     let ink = ink.gamma_multiply(fade);
     let paint = ui.painter();
-    let word = paint.layout_no_wrap(label.to_owned(), med(14.0), ink);
-    let pic = (!icon.is_empty()).then(|| paint.layout_no_wrap(icon.to_owned(), reg(17.0), ink));
-    let gap = if pic.is_some() && !label.is_empty() { 8.0 } else { 0.0 };
+    let word = paint.layout_no_wrap(label.to_owned(), med(13.5), ink);
+    let pic = (!icon.is_empty()).then(|| paint.layout_no_wrap(icon.to_owned(), reg(16.0), ink));
+    let gap = if pic.is_some() && !label.is_empty() { 7.0 } else { 0.0 };
     let pic_w = pic.as_ref().map_or(0.0, |g| g.size().x);
     let pad = if label.is_empty() { 10.0 } else { 14.0 };
-    let size = vec2(word.size().x + pic_w + gap + pad * 2.0, 38.0);
+    let size = vec2(word.size().x + pic_w + gap + pad * 2.0, 34.0);
     let (r, res) = ui.allocate_exact_size(size, if on { Sense::click() } else { Sense::hover() });
     let name = if label.is_empty() { icon } else { label };
     res.widget_info(|| WidgetInfo::labeled(Role::Button, on, name));
@@ -71,13 +72,14 @@ pub fn say(ui: &mut Ui, s: &str, font: egui::FontId, color: Color32) -> Response
 }
 
 pub fn title(ui: &mut Ui, p: &Pal, s: &str) {
-    say(ui, s, bold(26.0), p.text);
+    say(ui, s, bold(24.0), p.text);
 }
 
 pub fn card<R>(ui: &mut Ui, p: &Pal, add: impl FnOnce(&mut Ui) -> R) -> R {
     Frame::new()
         .fill(p.panel)
-        .corner_radius(12)
+        .stroke(Stroke::new(1.0, p.line))
+        .corner_radius(14)
         .inner_margin(20)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -91,7 +93,7 @@ pub fn boxed<R>(ui: &mut Ui, p: &Pal, id: egui::Id, add: impl FnOnce(&mut Ui) ->
     Frame::new()
         .fill(p.bg)
         .stroke(Stroke::new(1.0, mix(p.line, p.muted, on)))
-        .corner_radius(8)
+        .corner_radius(10)
         .inner_margin(egui::Margin::symmetric(12, 9))
         .show(ui, |ui| add(ui))
         .inner
@@ -155,7 +157,7 @@ pub fn switch(ui: &mut Ui, p: &Pal, name: &str, on: &mut bool) -> bool {
     }
     res.widget_info(|| WidgetInfo::selected(Role::Switch, true, *on, name));
     let t = ui.ctx().animate_bool_with_time(res.id, *on, 0.14);
-    ui.painter().rect_filled(r, 12, mix(p.line, p.you, t));
+    ui.painter().rect_filled(r, 12, mix(p.line, p.main, t));
     if res.has_focus() {
         ui.painter().rect_stroke(r.expand(2.0), 14, Stroke::new(2.0, p.friend), StrokeKind::Outside);
     }
@@ -178,24 +180,158 @@ pub fn spinner(ui: &Ui, at: Pos2, r: f32, color: Color32, still: bool) {
     }
 }
 
-/// One thing in the timeline. `t` runs from 0 to 1 while it slides in from its side.
+/// Text on one line, cut with dots where it runs out of room.
+pub fn cut(paint: &Painter, at: Pos2, wide: f32, s: &str, font: FontId, color: Color32) -> Rect {
+    let mut job = LayoutJob::simple_singleline(text::one(s), font, color);
+    job.wrap = TextWrapping::truncate_at_width(wide.max(8.0));
+    let g = paint.layout_job(job);
+    let r = Rect::from_min_size(pos2(at.x, at.y - g.size().y / 2.0), g.size());
+    paint.galley(r.min, g, color);
+    r
+}
+
+/// A small quiet button with only an icon. The name is its tooltip.
+pub fn icon_btn(ui: &mut Ui, p: &Pal, icon: &str, name: &str) -> Response {
+    let (r, res) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+    res.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+    let hot = ui.ctx().animate_bool_with_time(res.id, res.hovered() || res.has_focus(), 0.12);
+    ui.painter().rect_filled(r, 9, p.raised.gamma_multiply(hot));
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, icon, reg(17.0), mix(p.muted, p.text, hot));
+    res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(name)
+}
+
+/// The round send button.
+pub fn round(ui: &mut Ui, p: &Pal, icon: &str, name: &str, on: bool) -> Response {
+    let (r, res) = ui.allocate_exact_size(vec2(34.0, 34.0), if on { Sense::click() } else { Sense::hover() });
+    res.widget_info(|| WidgetInfo::labeled(Role::Button, on, name));
+    let t = ui.ctx().animate_bool_with_time(res.id.with("on"), on, 0.16);
+    let hot = ui.ctx().animate_bool_with_time(res.id, on && res.hovered(), 0.12);
+    let fill = mix(p.raised, mix(p.main, p.bg, hot * 0.14), t);
+    ui.painter().circle_filled(r.center(), 17.0 - res.is_pointer_button_down_on() as u8 as f32, fill);
+    if res.has_focus() {
+        ui.painter().circle_stroke(r.center(), 19.0, Stroke::new(2.0, p.friend));
+    }
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, icon, reg(17.0), mix(p.faint, p.ink, t));
+    res.on_hover_text(name)
+}
+
+/// A setting that sits quietly in a composer and opens a menu.
+pub fn chip(ui: &mut Ui, p: &Pal, icon: &str, label: &str, menu: bool) -> Response {
+    let g = ui.painter().layout_no_wrap(text::one(label), reg(13.0), Color32::PLACEHOLDER);
+    let w = g.size().x + 36.0 + if menu { 16.0 } else { 0.0 };
+    let (r, res) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
+    res.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    let hot = ui.ctx().animate_bool_with_time(res.id, res.hovered() || res.has_focus(), 0.12);
+    let ink = mix(p.muted, p.text, hot);
+    let y = r.center().y;
+    ui.painter().rect_filled(r, 9, p.raised.gamma_multiply(hot));
+    ui.painter().text(pos2(r.left() + 9.0, y), Align2::LEFT_CENTER, icon, reg(15.0), ink);
+    ui.painter().galley(pos2(r.left() + 29.0, y - g.size().y / 2.0), g, ink);
+    if menu {
+        ui.painter().text(pos2(r.right() - 8.0, y), Align2::RIGHT_CENTER, ic::CARET_DOWN, reg(11.0), ink);
+    }
+    res.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// One choice in a menu, with a line under the name that explains it.
+pub fn pick(ui: &mut Ui, p: &Pal, name: &str, hint: &str, on: bool) -> bool {
+    let (r, res) = ui.allocate_exact_size(vec2(ui.available_width().max(400.0), 48.0), Sense::click());
+    res.widget_info(|| WidgetInfo::selected(Role::MenuItemRadio, true, on, name));
+    let hot = ui.ctx().animate_bool_with_time(res.id, res.hovered() || res.has_focus(), 0.1);
+    ui.painter().rect_filled(r, 9, p.raised.gamma_multiply(hot));
+    let paint = ui.painter();
+    let wide = r.width() - 44.0;
+    cut(paint, pos2(r.left() + 12.0, r.center().y - 9.0), wide, name, med(13.5), p.text);
+    cut(paint, pos2(r.left() + 12.0, r.center().y + 10.0), wide, hint, reg(12.5), p.muted);
+    if on {
+        paint.text(pos2(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, ic::CHECK, reg(15.0), p.text);
+    }
+    res.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+/// A row of the sidebar.
+pub fn nav(ui: &mut Ui, p: &Pal, icon: &str, name: &str, note: &str, on: bool, dot: bool) -> bool {
+    let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+    res.widget_info(|| WidgetInfo::selected(Role::Tab, true, on, name));
+    let sel = ui.ctx().animate_bool_with_time(res.id.with("on"), on, 0.16);
+    let hot = ui.ctx().animate_bool_with_time(res.id, res.hovered() || res.has_focus(), 0.1);
+    ui.painter().rect_filled(r, 9, p.raised.gamma_multiply(sel.max(hot * 0.5)));
+    let ink = mix(p.muted, p.text, sel.max(hot));
+    let (paint, y) = (ui.painter(), r.center().y);
+    let mut x = r.left() + 11.0;
+    if !icon.is_empty() {
+        paint.text(pos2(x, y), Align2::LEFT_CENTER, icon, reg(17.0), ink);
+        x += 27.0;
+    }
+    let mut end = r.right() - 11.0;
+    if dot {
+        paint.circle_filled(pos2(end - 3.0, y), 3.5, p.you);
+        end -= 14.0;
+    }
+    if !note.is_empty() {
+        end = paint.text(pos2(end, y), Align2::RIGHT_CENTER, note, reg(12.0), p.faint).left() - 8.0;
+    }
+    cut(paint, pos2(x, y), end - x, name, reg(13.5), ink);
+    res.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+/// Everything readable sits in one centred column.
+pub fn column<R>(ui: &mut Ui, wide: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let all = ui.available_width();
+    let w = wide.min(all);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space((all - w) / 2.0);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            ui.set_width(w);
+            add(ui)
+        })
+        .inner
+    })
+    .inner
+}
+
+/// The rounded box you write in.
+pub fn composer<R>(ui: &mut Ui, p: &Pal, id: egui::Id, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let on = ui.ctx().animate_bool_with_time(id.with("glow"), ui.memory(|m| m.has_focus(id)), 0.14);
+    Frame::new()
+        .fill(p.panel)
+        .stroke(Stroke::new(1.0, mix(p.line, p.faint, on)))
+        .corner_radius(18)
+        .shadow(egui::Shadow {
+            offset: [0, 6],
+            blur: 22,
+            spread: 0,
+            color: Color32::from_black_alpha(if p.dark { 90 } else { 16 }),
+        })
+        .inner_margin(egui::Margin { left: 12, right: 10, top: 10, bottom: 10 })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
+            add(ui)
+        })
+        .inner
+}
+
+/// One thing in the timeline. `t` runs from 0 to 1 while it rises into place.
 pub fn item(ui: &mut Ui, p: &Pal, n: usize, i: &Item, t: f32, still: bool) {
-    let slide = (1.0 - t) * 26.0;
     ui.push_id(n, |ui| {
         ui.set_opacity(t);
+        ui.add_space((1.0 - t) * 12.0);
         match i.sort {
             Sort::Note => {
-                ui.vertical_centered(|ui| say(ui, &i.text, reg(13.0), p.faint));
+                ui.vertical_centered(|ui| say(ui, &i.text, reg(12.5), p.faint));
             }
             Sort::Step => {
                 ui.horizontal(|ui| {
-                    ui.add_space(4.0 - slide / 2.0);
-                    let (r, _) = ui.allocate_exact_size(vec2(18.0, 20.0), Sense::hover());
+                    ui.spacing_mut().item_spacing.x = 7.0;
+                    let (r, _) = ui.allocate_exact_size(vec2(22.0, 18.0), Sense::hover());
                     match i.ok {
-                        None => spinner(ui, r.center(), 6.0, p.you, still),
+                        None => spinner(ui, r.center(), 5.0, p.muted, still),
                         Some(ok) => {
-                            let (pic, c) = if ok { (ic::CHECK, p.ok) } else { (ic::X, p.bad) };
-                            ui.painter().text(r.center(), Align2::CENTER_CENTER, pic, reg(14.0), c);
+                            let (pic, c) = if ok { (ic::CHECK, p.faint) } else { (ic::X, p.bad) };
+                            ui.painter().text(r.center(), Align2::CENTER_CENTER, pic, reg(13.0), c);
                         }
                     }
                     ui.label(RichText::new(&i.name).font(reg(13.0)).color(p.muted));
@@ -203,48 +339,69 @@ pub fn item(ui: &mut Ui, p: &Pal, n: usize, i: &Item, t: f32, still: bool) {
                     ui.add(Label::new(RichText::new(detail).font(mono(12.0)).color(p.faint)).truncate()).on_hover_text(&i.text);
                 });
             }
-            Sort::Agent | Sort::Human => bubble(ui, p, i, slide),
+            Sort::Agent => agent(ui, p, i),
+            Sort::Human => human(ui, p, i),
         }
     });
 }
 
-fn bubble(ui: &mut Ui, p: &Pal, i: &Item, slide: f32) {
-    let (fill, ink) = if i.mine { (p.you_dim, p.you) } else { (p.friend_dim, p.friend) };
+/// Our agent writes straight on the page. What comes from the other PC arrives as a card.
+fn agent(ui: &mut Ui, p: &Pal, i: &Item) {
+    let (dim, ink, side) = if i.mine { (p.you_dim, p.you, "Your PC") } else { (p.friend_dim, p.friend, "Friend's PC") };
+    let mut f = Frame::new().inner_margin(egui::Margin::symmetric(0, 4));
+    if !i.mine {
+        f = f.fill(p.panel).stroke(Stroke::new(1.0, p.line)).corner_radius(14).inner_margin(egui::Margin::symmetric(16, 14));
+    }
+    let res = f.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+            ui.painter().rect_filled(r, 7, dim);
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, ic::ROBOT, reg(14.0), ink);
+            ui.label(RichText::new(&i.name).font(med(13.5)).color(p.text));
+            ui.label(RichText::new(side).font(reg(12.5)).color(p.faint));
+        });
+        ui.add_space(2.0);
+        text::body(ui, p, &i.text);
+    });
+    copy(ui, p, i, res.response.rect);
+}
+
+/// People get a pill: ours on the right, the friend's on the left.
+fn human(ui: &mut Ui, p: &Pal, i: &Item) {
     let all = ui.available_width();
-    let human = i.sort == Sort::Human;
-    let edge = if human { 2.0 } else { 0.0 };
-    let w = text::width(&i.text, (all * 0.74).min(660.0)) + edge;
+    let w = text::width(ui, &i.text, all * 0.8 - 34.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        ui.add_space(if i.mine { -slide } else { (all - w).max(0.0) + slide });
-        // people get an outline, agents a filled bubble
-        let f = Frame::new()
-            .fill(if human { Color32::TRANSPARENT } else { fill })
-            .stroke(if human { Stroke::new(1.0, ink.gamma_multiply(0.6)) } else { Stroke::NONE })
-            .corner_radius(12)
-            .inner_margin(egui::Margin::symmetric(14, 11));
-        let res = f.show(ui, |ui| {
-            ui.vertical(|ui| {
-                ui.set_width(w - 28.0 - edge);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let pic = if human { ic::USER } else { ic::ROBOT };
-                    ui.label(RichText::new(pic).font(reg(14.0)).color(ink));
-                    ui.label(RichText::new(&i.name).font(med(12.5)).color(ink));
+        ui.add_space(if i.mine { (all - w - 34.0).max(0.0) } else { 0.0 });
+        let res = Frame::new()
+            .fill(if i.mine { p.raised } else { p.friend_dim })
+            .corner_radius(18)
+            .inner_margin(egui::Margin::symmetric(16, 10))
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(w + 2.0);
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    if !i.mine {
+                        ui.label(RichText::new(&i.name).font(med(12.5)).color(p.friend));
+                    }
+                    text::body(ui, p, &i.text);
                 });
-                text::body(ui, p, &i.text);
             });
-        });
-        let r = res.response.rect;
-        // copy shows up on hover so it does not clutter every bubble
-        if !i.text.is_empty() && ui.rect_contains_pointer(r) {
-            let spot = Rect::from_min_size(pos2(r.right() - 34.0, r.top() + 6.0), vec2(28.0, 26.0));
-            let c = ui.interact(spot, ui.scope_id().with("copy"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-            ui.painter().rect_filled(spot, 6, if c.hovered() { p.line } else { p.raised });
-            ui.painter().text(spot.center(), Align2::CENTER_CENTER, ic::COPY, reg(15.0), p.text);
-            if c.on_hover_text("Copy").clicked() {
-                ui.ctx().copy_text(i.text.clone());
-            }
-        }
+        copy(ui, p, i, res.response.rect);
     });
+}
+
+/// Copy shows up on hover, so it does not clutter every message.
+fn copy(ui: &mut Ui, p: &Pal, i: &Item, r: Rect) {
+    if i.text.is_empty() || !ui.rect_contains_pointer(r) {
+        return;
+    }
+    let spot = Rect::from_min_size(pos2(r.right() - 36.0, r.top() + 6.0), vec2(28.0, 26.0));
+    let c = ui.interact(spot, ui.scope_id().with("copy"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    ui.painter().rect_filled(spot, 8, if c.hovered() { p.line } else { p.raised });
+    ui.painter().text(spot.center(), Align2::CENTER_CENTER, ic::COPY, reg(15.0), p.text);
+    if c.on_hover_text("Copy").clicked() {
+        ui.ctx().copy_text(i.text.clone());
+    }
 }

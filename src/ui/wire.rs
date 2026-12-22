@@ -1,13 +1,13 @@
 //! The strip on top: both PCs and the live line between them.
 
-use eframe::egui::{Align2, Color32, Rect, Stroke, Ui, pos2, vec2};
+use eframe::egui::{Align2, Color32, Rect, Sense, Stroke, Ui, pos2, vec2};
 use egui_phosphor::regular as ic;
 
-use super::parts::{ease, mix, spinner};
-use super::theme::{Pal, bold, reg};
+use super::parts::{cut, ease, mix, spinner};
+use super::theme::{Pal, bold, med, reg};
 use crate::core::{Mood, Phase, State};
 
-const flight: f64 = 0.9;
+pub const flight: f64 = 0.9;
 
 pub fn mood_text(agent: &str, m: Mood, note: &str) -> String {
     match m {
@@ -23,7 +23,7 @@ pub fn mood_text(agent: &str, m: Mood, note: &str) -> String {
     }
 }
 
-pub fn show(ui: &mut Ui, p: &Pal, st: &State, ready: &str, pulses: &mut Vec<(f64, bool)>, still: bool) {
+pub fn show(ui: &mut Ui, p: &Pal, st: &State, ready: &str, pulses: &[(f64, bool)], still: bool) {
     let r = ui.max_rect();
     let (now, y) = (ui.input(|i| i.time), r.center().y);
     let live = st.phase == Phase::Live;
@@ -58,7 +58,7 @@ pub fn show(ui: &mut Ui, p: &Pal, st: &State, ready: &str, pulses: &mut Vec<(f64
         spinner(ui, b.left_top() + vec2(3.0, 3.0), 6.0, p.friend, still);
     }
     if live && st.mood == Mood::Asking {
-        paint.circle(a.right_top() + vec2(-3.0, 3.0), 6.0, p.you, Stroke::new(2.0, p.panel));
+        paint.circle(a.right_top() + vec2(-3.0, 3.0), 6.0, p.you, Stroke::new(2.0, p.bg));
     }
 
     let (x1, x2) = (l1.right().max(l2.right()) + 24.0, r1.left().min(r2.left()) - 24.0);
@@ -73,7 +73,6 @@ pub fn show(ui: &mut Ui, p: &Pal, st: &State, ready: &str, pulses: &mut Vec<(f64
             let c = mix(p.you, p.friend, i as f32 / n as f32);
             paint.line_segment([pos2(at(i), line), pos2(at(i + 1), line)], Stroke::new(2.0, c.gamma_multiply(0.75)));
         }
-        pulses.retain(|(t, _)| now - t < flight);
         for (t, me) in pulses.iter() {
             let k = ease(((now - t) / flight) as f32);
             let k = if *me { k } else { 1.0 - k };
@@ -114,4 +113,61 @@ pub fn show(ui: &mut Ui, p: &Pal, st: &State, ready: &str, pulses: &mut Vec<(f64
         _ => "Not connected".into(),
     };
     paint.text(pos2((x1 + x2) / 2.0, y + 11.0), Align2::CENTER_CENTER, word, reg(12.5), p.muted);
+}
+
+/// The same two PCs for the side of a session, one above the other.
+pub fn card(ui: &mut Ui, p: &Pal, st: &State, pulses: &[(f64, bool)], still: bool) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 138.0), Sense::hover());
+    let now = ui.input(|i| i.time);
+    let paint = ui.painter().clone();
+    let live = st.phase == Phase::Live;
+    let peer = st.peer.clone().unwrap_or_default();
+    let mine = if live { mood_text(&st.agent, st.mood, "") } else { "Session ended".into() };
+    let theirs = match (live, st.up) {
+        (true, true) => mood_text(&peer.agent, peer.mood, &peer.note),
+        (true, false) => "Offline".into(),
+        _ => "Session ended".into(),
+    };
+    let x = r.left() + 16.0;
+    let (y1, y2) = (r.top() + 18.0, r.bottom() - 18.0);
+    for (y, dim, ink, name, sub, busy) in [
+        (y1, p.you_dim, p.you, "Your PC".to_owned(), mine, live && st.mood == Mood::Working),
+        (y2, p.friend_dim, p.friend, format!("{}'s PC", peer.name), theirs, live && st.up && peer.mood == Mood::Working),
+    ] {
+        let t = Rect::from_center_size(pos2(x, y), vec2(32.0, 32.0));
+        paint.rect_filled(t, 10, dim);
+        if busy {
+            spinner(ui, t.center(), 7.0, ink, still);
+        } else {
+            paint.text(t.center(), Align2::CENTER_CENTER, ic::DESKTOP, reg(17.0), ink);
+        }
+        let wide = r.right() - t.right() - 12.0;
+        cut(&paint, pos2(t.right() + 12.0, y - 8.0), wide, &name, med(13.5), p.text);
+        cut(&paint, pos2(t.right() + 12.0, y + 9.0), wide, &sub, reg(12.5), p.muted);
+    }
+    let (a, b) = (y1 + 22.0, y2 - 22.0);
+    let on = live && st.up;
+    for i in 0..12 {
+        let at = |k: i32| a + (b - a) * k as f32 / 12.0;
+        let c = if on { mix(p.you, p.friend, i as f32 / 12.0).gamma_multiply(0.7) } else { p.line };
+        if on || i % 2 == 0 {
+            paint.line_segment([pos2(x, at(i)), pos2(x, at(i + 1))], Stroke::new(2.0, c));
+        }
+    }
+    for (t, me) in pulses.iter().filter(|_| on) {
+        let k = ease(((now - t) / flight) as f32);
+        let k = if *me { k } else { 1.0 - k };
+        let c = if *me { p.you } else { p.friend };
+        let at = pos2(x, a + (b - a) * k);
+        paint.rect_filled(Rect::from_center_size(at, vec2(16.0, 22.0)), 8, c.gamma_multiply(0.22));
+        paint.rect_filled(Rect::from_center_size(at, vec2(7.0, 14.0)), 4, c);
+        ui.ctx().request_repaint();
+    }
+    let word = match &st.path {
+        _ if !live => String::new(),
+        _ if !st.up => "Reconnecting".into(),
+        Some((l, ms)) => format!("{l}, {ms} ms"),
+        None => "Connected".into(),
+    };
+    cut(&paint, pos2(x + 28.0, (a + b) / 2.0), r.right() - x - 28.0, &word, reg(12.0), p.faint);
 }

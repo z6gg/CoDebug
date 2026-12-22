@@ -20,6 +20,8 @@ pub struct Cfg {
     pub light: bool,
     pub still: bool,
     pub flash: bool,
+    /// the sidebar is open
+    pub side: bool,
     pub models: [String; 3],
     pub cmds: Vec<String>,
 }
@@ -37,6 +39,7 @@ impl Default for Cfg {
             light: false,
             still: false,
             flash: true,
+            side: true,
             models: Default::default(),
             cmds: vec![],
         }

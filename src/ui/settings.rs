@@ -2,7 +2,7 @@ use eframe::egui::{self, Align, Frame, Layout, ScrollArea, Ui};
 use egui_phosphor::regular as ic;
 
 use super::App;
-use super::parts::{Look, btn, field, say, seg, switch, title};
+use super::parts::{Look, btn, column, field, say, seg, switch, title};
 use super::theme::{Pal, med, reg};
 use crate::agent::{Access, Status, kinds};
 use crate::core::Do;
@@ -30,31 +30,21 @@ const caps: [u32; 4] = [20, 40, 80, 160];
 impl App {
     pub fn settings_page(&mut self, ui: &mut Ui, p: &Pal) {
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            Frame::new().inner_margin(egui::Margin::symmetric(40, 32)).show(ui, |ui| {
-                let all = ui.available_width();
-                let left = ((all - 40.0) * 0.6).clamp(420.0, 660.0);
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 40.0;
-                    ui.vertical(|ui| {
-                        ui.set_width(left);
-                        ui.spacing_mut().item_spacing.x = 10.0;
-                        self.prefs(ui, p);
+            Frame::new().inner_margin(egui::Margin::symmetric(24, 32)).show(ui, |ui| {
+                column(ui, 680.0, |ui| {
+                    self.prefs(ui, p);
+                    ui.add_space(16.0);
+                    self.ways_card(ui, p, "Connection");
+                    ui.horizontal_wrapped(|ui| {
+                        if btn(ui, p, Look::Plain, ic::ARROW_CLOCKWISE, "Check again").clicked() {
+                            self.check_net();
+                        }
+                        if cfg!(windows) && btn(ui, p, Look::Quiet, ic::SHIELD_CHECK, "Allow through firewall").clicked() {
+                            self.open_firewall();
+                        }
                     });
-                    ui.vertical(|ui| {
-                        ui.set_width((all - 40.0 - left).clamp(260.0, 420.0));
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        self.ways_card(ui, p, "Connection check");
-                        ui.add_space(4.0);
-                        ui.horizontal_wrapped(|ui| {
-                            if btn(ui, p, Look::Plain, ic::ARROW_CLOCKWISE, "Check again").clicked() {
-                                self.check_net();
-                            }
-                            if cfg!(windows) && btn(ui, p, Look::Quiet, ic::SHIELD_CHECK, "Allow through firewall").clicked() {
-                                self.open_firewall();
-                            }
-                        });
-                        say(ui, "Only needed if a friend on your Radmin VPN or Tailscale can't get through. Windows asks for permission.", reg(13.0), p.faint);
-                    });
+                    let hint = "The firewall button is only needed if a friend on your Radmin VPN or Tailscale can't get through. Windows asks for permission.";
+                    say(ui, hint, reg(13.0), p.faint);
                 });
             });
         });
@@ -77,11 +67,7 @@ impl App {
             field(ui, p, "name", &mut self.cfg.name, "Your name", 220.0);
         });
         let at = self.cfg.access as usize;
-        let hint = [
-            "It can read files, but never edits or runs anything",
-            "You approve every edit and command, except what your agent's own settings already allow",
-            "Edits inside the project are allowed, commands still ask",
-        ][at];
+        let hint = super::home::access[at].2;
         row(ui, p, "What the agent may do", hint, |ui| {
             if let Some(n) = seg(ui, p, "access", &["Read only", "Ask me", "Edit freely"], at) {
                 self.cfg.access = [Access::Read, Access::Ask, Access::Edit][n];

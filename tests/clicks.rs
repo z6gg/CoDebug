@@ -90,7 +90,9 @@ fn a_whole_session_with_the_mouse() {
         click(&mut a, name);
         assert_eq!(a.state().tab, tab);
     }
-    click(&mut a, "Session");
+    click(&mut a, "Current session");
+    click(&mut a, "Hide sidebar");
+    click(&mut a, "Show sidebar");
     click(&mut a, "End session");
     until(&mut a, &mut b, "end", |a, b| [a, b].iter().all(|h| look(h, |s| s.phase == Phase::Ended)));
     click(&mut b, "New session");

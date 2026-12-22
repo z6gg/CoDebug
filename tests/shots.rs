@@ -74,7 +74,7 @@ fn shot(name: &str, light: bool, set: impl FnOnce(&mut App)) {
         ..Default::default()
     };
     let mut h = Harness::builder()
-        .with_size([1180.0, 780.0])
+        .with_size([1220.0, 800.0])
         .with_step_dt(0.1)
         .allow_missing_glyphs()
         .wgpu()
@@ -83,6 +83,18 @@ fn shot(name: &str, light: bool, set: impl FnOnce(&mut App)) {
     *app.status.lock().unwrap() = [Status::Ready, Status::SignIn, Status::Missing];
     *app.relay.lock().unwrap() = Relay::Ok(590);
     app.ways = vec![("Radmin VPN", "26.136.162.196".parse().unwrap()), ("Tailscale", "100.71.122.33".parse().unwrap())];
+    let old = |h: u64, task: &str| Log {
+        at: now() - h * 3700,
+        task: task.into(),
+        peer: "Omar (Codex)".into(),
+        solved: true,
+        items: items(),
+    };
+    app.logs = Some(vec![
+        old(2, "Connection refused on port 7777"),
+        old(30, "Login loops after the update"),
+        old(75, "الصور مش بتظهر عند صاحبي"),
+    ]);
     set(app);
     h.run_steps(12);
     let img = h.render().expect("render");
@@ -127,19 +139,16 @@ fn screens() {
         a.tab = Tab::Changes;
         state(a, live);
     });
+    shot("1-empty", false, |a| {
+        (a.cfg.task, a.cfg.side) = (String::new(), false);
+    });
     shot("5-run", false, |a| a.tab = Tab::Run);
     shot("6-files", false, |a| {
         a.files.show_file(std::env::temp_dir().join("game-server").join("src").join("config.ts"));
         a.tab = Tab::Files;
     });
     shot("7-history", false, |a| {
-        a.logs = Some(vec![Log {
-            at: now() - 7300,
-            task: "Connection refused on port 7777".into(),
-            peer: "Omar (Codex)".into(),
-            solved: true,
-            items: items(),
-        }]);
+        a.log_at = 0;
         a.tab = Tab::History;
     });
     shot("8-settings", false, |a| a.tab = Tab::Settings);
