@@ -233,7 +233,7 @@ impl Engine {
                 self.nrx = rx;
                 self.link = net::join(self.me(), &code, self.opts, tx);
                 if self.link.is_none() {
-                    self.fail("That is not a Code Debug invite code. Copy the whole code, it starts with cd1-.");
+                    self.fail("That is not a CoDebug invite code. Copy the whole code, it starts with cd1-.");
                 }
             }
             Do::Tell(t) => {
@@ -449,7 +449,7 @@ impl Engine {
         let p = s.peer.clone().unwrap_or_default();
         format!(
             "You are paired with another AI agent, {agent}, on {name}'s PC. Together you fix one problem that spans both machines. \
-You can only see and touch this PC, inside the current folder. They can only see theirs. An app called Code Debug carries the messages.
+You can only see and touch this PC, inside the current folder. They can only see theirs. An app called CoDebug carries the messages.
 
 The problem: {task}
 

@@ -63,7 +63,7 @@ impl App {
     fn open_firewall(&self) {
         let exe = std::env::current_exe().unwrap_or_default().to_string_lossy().replace('\'', "''");
         let s = format!(
-            "Start-Process netsh -Verb RunAs -WindowStyle Hidden -ArgumentList 'advfirewall firewall add rule name=\"Code Debug\" dir=in action=allow protocol=udp program=\"{exe}\" enable=yes profile=any'"
+            "Start-Process netsh -Verb RunAs -WindowStyle Hidden -ArgumentList 'advfirewall firewall add rule name=\"CoDebug\" dir=in action=allow protocol=udp program=\"{exe}\" enable=yes profile=any'"
         );
         let mut c = proc::powershell(&s);
         proc::hide(&mut c);

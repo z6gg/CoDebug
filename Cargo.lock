@@ -785,8 +785,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "code-debug"
-version = "1.0.0"
+name = "codebug"
+version = "1.0.1"
 dependencies = [
  "data-encoding",
  "eframe",

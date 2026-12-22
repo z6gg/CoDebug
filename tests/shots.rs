@@ -1,9 +1,9 @@
 //! Draws every screen to shots/*.png, so a change to the UI can be looked at from CI.
 
-use code_debug::agent::{Ask, Status, What};
-use code_debug::core::{Item, Mood, Peer, Phase, Sort, State};
-use code_debug::store::{Cfg, Log, now};
-use code_debug::ui::{App, Relay, Tab};
+use codebug::agent::{Ask, Status, What};
+use codebug::core::{Item, Mood, Peer, Phase, Sort, State};
+use codebug::store::{Cfg, Log, now};
+use codebug::ui::{App, Relay, Tab};
 use egui_kittest::Harness;
 
 fn item(mine: bool, sort: Sort, name: &str, text: &str, ok: Option<bool>) -> Item {
@@ -118,7 +118,7 @@ fn screens() {
             "export const config = {\n  port: 7777,\n  host: '127.0.0.1',\n  tickrate: 30,\n};\n",
         )
         .unwrap();
-        let s = code_debug::snap::Snap::take(&d);
+        let s = codebug::snap::Snap::take(&d);
         std::fs::write(d.join("config.ts"), "export const config = {\n  port: 7777,\n  host: '0.0.0.0',\n  tickrate: 30,\n};\n")
             .unwrap();
         std::fs::write(d.join("notes.md"), "The server has to listen on every address.\n").unwrap();

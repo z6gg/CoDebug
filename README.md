@@ -1,4 +1,4 @@
-# Code Debug
+# CoDebug
 
 Two people, two PCs, one bug. Your coding agent and your friend's agent talk over a private link and debug it together, while you both watch and approve what they do.
 
@@ -6,7 +6,7 @@ Works with **Claude Code**, **Codex** and **Antigravity**, in any mix.
 
 ## Set up
 
-1. Download `CodeDebug.exe` from [Releases](../../releases/latest) and open it. Windows may say it doesn't know the app, because it isn't signed: choose **More info**, then **Run anyway**.
+1. Download `CoDebug.exe` from [Releases](../../releases/latest) and open it. Windows may say it doesn't know the app, because it isn't signed: choose **More info**, then **Run anyway**.
 2. Pick your agent. If it isn't installed or signed in, the app does both for you.
 3. Choose your project folder.
 

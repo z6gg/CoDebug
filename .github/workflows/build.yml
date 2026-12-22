@@ -25,7 +25,7 @@ jobs:
       - run: cargo test --locked --no-fail-fast
       - name: test through the public relay
         run: cargo test --locked --test session -- --ignored
-      - run: cargo build --release --locked --bin code-debug --example duo
+      - run: cargo build --release --locked --bin codebug --example duo
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -34,8 +34,8 @@ jobs:
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
-          name: code-debug
-          path: target/release/code-debug.exe
+          name: codebug
+          path: target/release/codebug.exe
       - uses: actions/upload-artifact@v4
         with:
           name: duo
@@ -47,5 +47,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp target/release/code-debug.exe "CodeDebug.exe"
-          gh release create "$GITHUB_REF_NAME" CodeDebug.exe --title "Code Debug ${GITHUB_REF_NAME#v}" --notes "Download CodeDebug.exe and open it. Nothing else to install, the app sets up your agent for you."
+          cp target/release/codebug.exe "CoDebug.exe"
+          gh release create "$GITHUB_REF_NAME" CoDebug.exe --title "CoDebug ${GITHUB_REF_NAME#v}" --notes "Download CoDebug.exe and open it. Nothing else to install, the app sets up your agent for you."

@@ -3,10 +3,10 @@
 use std::path::Path;
 use std::time::Duration;
 
-use code_debug::agent::{Kind, Status};
-use code_debug::core::{Mood, Phase, State};
-use code_debug::store::Cfg;
-use code_debug::ui::{App, Tab};
+use codebug::agent::{Kind, Status};
+use codebug::core::{Mood, Phase, State};
+use codebug::store::Cfg;
+use codebug::ui::{App, Tab};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 

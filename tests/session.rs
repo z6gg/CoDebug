@@ -6,9 +6,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use code_debug::agent::{Access, Kind, Reply};
-use code_debug::core::{Core, Do, Go, Mood, Phase, Sort, State};
-use code_debug::net::Opts;
+use codebug::agent::{Access, Kind, Reply};
+use codebug::core::{Core, Do, Go, Mood, Phase, Sort, State};
+use codebug::net::Opts;
 
 fn mock() -> PathBuf {
     let name = format!("mock{}", std::env::consts::EXE_SUFFIX);

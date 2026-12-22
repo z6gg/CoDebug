@@ -1,15 +1,15 @@
 [package]
-name = "code-debug"
-version = "1.0.0"
+name = "codebug"
+version = "1.0.1"
 edition = "2024"
 description = "Your AI agent and your friend's, debugging across both PCs"
-repository = "https://github.com/z6gg/code-debug"
+repository = "https://github.com/z6gg/CoDebug"
 
 [lib]
-name = "code_debug"
+name = "codebug"
 
 [[bin]]
-name = "code-debug"
+name = "codebug"
 path = "src/main.rs"
 
 [dependencies]

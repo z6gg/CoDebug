@@ -213,7 +213,7 @@ impl App {
                 match phase {
                     Phase::Inviting { code, relay } => {
                         title(ui, p, "Send this code to your friend");
-                        say(ui, "They paste it into Code Debug on their PC. It lets one person in, for this session only, so send it privately.", reg(15.0), p.muted);
+                        say(ui, "They paste it into CoDebug on their PC. It lets one person in, for this session only, so send it privately.", reg(15.0), p.muted);
                         ui.add_space(12.0);
                         Frame::new().fill(p.panel).stroke(Stroke::new(1.0, p.line)).corner_radius(12).inner_margin(16).show(ui, |ui| {
                             ui.set_width(ui.available_width());

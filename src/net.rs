@@ -16,7 +16,7 @@ use tokio::time::timeout;
 
 use crate::core::Mood;
 
-const alpn: &[u8] = b"code-debug/1";
+const alpn: &[u8] = b"codebug/1";
 const version: u16 = 1;
 const max_frame: usize = 4 * 1024 * 1024;
 
@@ -372,7 +372,7 @@ async fn serve(me: Me, task: String, o: Opts, mut out: UnboundedReceiver<Body>, 
         let no = if !same {
             Some("That invite code is not valid any more. Ask for a new one.")
         } else if h.v != version {
-            Some("You and your friend have different versions of Code Debug. Update both.")
+            Some("You and your friend have different versions of CoDebug. Update both.")
         } else if guest.is_some_and(|g| g != c.remote_id()) {
             Some("Someone already joined with this code. Ask for a new one.")
         } else {

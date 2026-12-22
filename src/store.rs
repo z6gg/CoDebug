@@ -73,7 +73,7 @@ fn root() -> PathBuf {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         .unwrap_or_default();
-    base.join("Code Debug")
+    base.join("CoDebug")
 }
 
 pub fn load() -> Cfg {

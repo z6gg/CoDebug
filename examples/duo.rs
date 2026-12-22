@@ -5,9 +5,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use code_debug::agent::{Access, Kind, Reply};
-use code_debug::core::{Core, Do, Go, Mood, Phase};
-use code_debug::net::Opts;
+use codebug::agent::{Access, Kind, Reply};
+use codebug::core::{Core, Do, Go, Mood, Phase};
+use codebug::net::Opts;
 
 fn go(kind: &str, dir: &str, name: &str) -> Go {
     let kind = match kind {
