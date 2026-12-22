@@ -169,7 +169,7 @@ fn the_setup_keeps_what_was_picked() {
         .build_eframe(|cc| App::new(&cc.egui_ctx, Cfg::default(), false));
     *h.state_mut().status.lock().unwrap() = [Status::Ready, Status::Ready, Status::Ready];
     // long enough for the animation and for each step to slide in
-    h.run_steps(170);
+    h.run_steps(200);
     for (pick, next) in
         [("", "Get started"), ("Light", "Continue"), ("Codex", "Continue"), ("Read only", "Continue"), ("Unlimited", "Continue")]
     {

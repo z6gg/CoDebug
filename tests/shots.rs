@@ -295,7 +295,7 @@ fn start() {
             n += 1;
             h.render().expect("render").save(format!("shots/{name}-{n:02}.png")).unwrap();
         };
-        for steps in [7; 20] {
+        for steps in [7; 24] {
             snap(&mut h, steps);
         }
         for b in ["Get started", "Continue", "Continue", "Continue", "Continue"] {

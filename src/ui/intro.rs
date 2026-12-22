@@ -16,7 +16,7 @@ use super::{App, shell};
 const met: f32 = 1.35;
 const told: f32 = 2.3;
 /// The first start: your tile, your friend's, both together, the name, and on to the setup.
-const acts: [f32; 5] = [0.35, 1.75, 3.5, 4.6, 6.0];
+const acts: [f32; 5] = [0.35, 1.75, 3.5, 4.5, 6.9];
 /// The page fades for a moment, then the app comes in.
 const fade: f32 = 0.2;
 const lift: f32 = 1.5;
@@ -96,7 +96,7 @@ impl Intro {
         let film = self.full && self.step == 0;
         let (y, size, word, glow) = match self.step {
             0 if film && self.t < acts[2] => (mid - 24.0, 250.0, 1.0, 1.0),
-            0 if film && self.t < acts[4] - 0.35 => (mid - 34.0, 168.0, 1.0, 1.0),
+            0 if film && self.t < acts[4] - 1.15 => (mid - 34.0, 168.0, 1.0, 1.0),
             0 if film => (mid - 138.0, 124.0, 1.0, 1.0),
             0 => (mid - 34.0, 148.0, 1.0, 1.0),
             5 => (r.top() + 104.0 + lower(r) * 0.7, 76.0, 0.0, 0.85),
@@ -300,7 +300,7 @@ impl App {
             // the waves come up when the two meet, and calm down for the setup
             let high = match t {
                 _ if !self.cfg.waves || t < acts[2] + 0.4 => (0.0, 0.0),
-                _ if t < acts[4] - 0.3 => (0.56, 1.2),
+                _ if t < acts[4] - 1.1 => (0.56, 1.2),
                 _ => (0.24, 0.7),
             };
             self.tide.go(ui, high, false);

@@ -23,15 +23,10 @@ jobs:
         with:
           cache-on-failure: true
       - run: cargo clippy --locked --all-targets
-      - run: cargo test --locked --no-fail-fast
+      # the pictures of every screen are drawn on Linux, here they take ten times as long
+      - run: cargo test --locked --no-fail-fast --lib --bins --test clicks --test session
       - name: test through the public relay
         run: cargo test --locked --test session -- --ignored
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: shots
-          path: shots
-          if-no-files-found: ignore
       - run: cargo build --release --locked --bin codebug --example duo
       - uses: actions/upload-artifact@v4
         with:
@@ -55,6 +50,12 @@ jobs:
           cache-on-failure: true
       - run: cargo clippy --locked --all-targets
       - run: cargo test --locked --no-fail-fast
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: shots
+          if-no-files-found: ignore
       - name: test through the public relay
         run: cargo test --locked --test session -- --ignored
       - run: cargo build --release --locked --bin codebug
