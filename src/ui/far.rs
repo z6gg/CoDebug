@@ -125,6 +125,7 @@ impl App {
             });
         });
         grow(ui, egui::Id::unique("start-help"), p.still, |ui| self.agent_help(ui, p));
+        self.guest_list(ui, p);
     }
 
     fn go_far(&self) -> Go {
@@ -138,6 +139,7 @@ impl App {
             name: self.cfg.name.trim().into(),
             cap: 0,
             keep: self.cfg.keep,
+            card: self.card(),
         }
     }
 

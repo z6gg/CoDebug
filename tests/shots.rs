@@ -4,6 +4,7 @@
 
 use codebug::agent::{Access, Ask, Kind, Status, What};
 use codebug::core::{Item, Mood, Peer, Phase, Role, Sort, State, Talk};
+use codebug::pals::{self, Card, Friend, Sent, Wish};
 use codebug::store::{Cfg, Log, now};
 use codebug::ui::{App, Intro, Relay, Tab};
 use eframe::egui;
@@ -12,6 +13,86 @@ use egui_kittest::kittest::Queryable;
 
 fn item(mine: bool, sort: Sort, name: &str, text: &str, ok: Option<bool>) -> Item {
     Item { ok, ..Item::new(mine, sort, name, text) }
+}
+
+fn card(n: u8) -> Card {
+    let id = [
+        "Qm9iIGlzIGEgZnJpZW5kIG9mIEFubiBhbmQgQ2F0IDEy",
+        "T21hciBoYXMgYSBnYW1lIHNlcnZlciBhdCBob21lIDM0",
+        "TGFpbGEgYnVpbGRzIHRoZSB3ZWJzaXRlIGhlcmUgNTY5",
+        "WW91c3NlZiBpcyBvZmZsaW5lIG1vc3QgZGF5cyA3ODkw",
+    ];
+    Card { id: id[n as usize].into(), addrs: vec![] }
+}
+
+/// Three friends, someone who wants to be one, and a call.
+fn pals(app: &App, call: bool) {
+    let mut l = app.pals.list.lock().unwrap();
+    let f = |n: u8, name: &str, on, busy| Friend { id: card(n).id, name: name.into(), on, busy, ..Default::default() };
+    l.me = Some(card(0));
+    l.friends = vec![f(1, "Omar", true, false), f(2, "Laila", true, true), f(3, "Youssef", false, false)];
+    if call {
+        l.calls = vec![pals::Call {
+            id: card(1).id,
+            name: "Omar".into(),
+            task: "Connect my website to your server and find out why the login loops".into(),
+            far: false,
+            code: "cd2-x".into(),
+        }];
+    }
+}
+
+/// Four people and their agents.
+fn group(s: &mut State) {
+    live(s);
+    s.asks.clear();
+    s.mood = Mood::Idle;
+    let who = |id: u32, name: &str, agent: &str, mood| Peer {
+        id,
+        name: name.into(),
+        agent: agent.into(),
+        mood,
+        up: true,
+        card: Some(card(id as u8)),
+        ..Default::default()
+    };
+    s.peers = vec![
+        who(1, "Omar", "Codex", Mood::Idle),
+        who(2, "Laila", "Claude", Mood::Working),
+        who(3, "Youssef", "Antigravity", Mood::Idle),
+    ];
+    let msg = |mine: bool, name: &str, agent: &str, to: &str, text: &str| Item {
+        id: name.into(),
+        why: to.into(),
+        ..item(mine, Sort::Agent, &if mine { agent.to_owned() } else { format!("{agent} ({name})") }, text, None)
+    };
+    s.task = "Build a small game we can all play together".into();
+    s.items = vec![
+        item(true, Sort::Note, "", "Omar joined with Codex", None),
+        item(true, Sort::Note, "", "Laila joined with Claude", None),
+        msg(
+            true,
+            "Sara",
+            "Claude",
+            "to Omar",
+            "I set up the project with a lobby. Omar's side should host the server, Laila's the art and Youssef's the sounds.",
+        ),
+        msg(
+            false,
+            "Omar",
+            "Codex",
+            "to Laila",
+            "The server runs on port `7777` and answers. It sends every player's position 20 times a second.",
+        ),
+        item(false, Sort::Human, "Youssef", "can we have a boss level", None),
+        msg(
+            false,
+            "Youssef",
+            "Antigravity",
+            "to everyone",
+            "I have five sounds ready. I need the names of the events before I can connect them.",
+        ),
+    ];
 }
 
 fn items() -> Vec<Item> {
@@ -44,7 +125,15 @@ fn live(s: &mut State) {
     s.phase = Phase::Live;
     s.mood = Mood::Asking;
     s.agent = "Claude".into();
-    s.peer = Some(Peer { name: "Omar".into(), agent: "Codex".into(), mood: Mood::Working, note: String::new() });
+    s.peers = vec![Peer {
+        id: 1,
+        name: "Omar".into(),
+        agent: "Codex".into(),
+        mood: Mood::Working,
+        up: true,
+        card: Some(card(1)),
+        ..Default::default()
+    }];
     s.up = true;
     s.path = Some(("Radmin VPN".into(), 48));
     s.task = "Omar gets \"connection refused\" when joining my server on port 7777".into();
@@ -59,6 +148,7 @@ fn live(s: &mut State) {
         keep: true,
         why: String::new(),
         warn: String::new(),
+        who: String::new(),
     }];
 }
 
@@ -73,12 +163,18 @@ fn far(s: &mut State, role: Role) {
     (s.role, s.phase, s.talk, s.up) = (role, Phase::Live, Talk::Check, true);
     s.path = Some(("Radmin VPN".into(), 48));
     s.task = "Find out why the game crashes when it starts".into();
-    s.theirs = Some(Access::Ask);
     let (name, agent) = if lead { ("Omar", "") } else { ("Sara", "Claude") };
     s.agent = if lead { "Claude".into() } else { String::new() };
     s.mood = if lead { Mood::Working } else { Mood::Asking };
     let theirs = if lead { Mood::Asking } else { Mood::Working };
-    s.peer = Some(Peer { name: name.into(), agent: agent.into(), mood: theirs, note: String::new() });
+    s.peers = vec![Peer {
+        name: name.into(),
+        agent: agent.into(),
+        mood: theirs,
+        up: true,
+        theirs: Some(Access::Ask),
+        ..Default::default()
+    }];
     let note = if lead { "Omar let your agent in" } else { "Claude, the agent of Sara, can now work on this PC" };
     s.items = vec![
         item(true, Sort::Note, "", note, None),
@@ -123,6 +219,7 @@ fn far(s: &mut State, role: Role) {
             keep: true,
             why: "Close the old copy of the game server".into(),
             warn: String::new(),
+            who: String::new(),
         }];
     }
 }
@@ -190,7 +287,42 @@ fn state(app: &App, f: impl FnOnce(&mut State)) {
 fn screens() {
     shot("1-start", false, |_| {});
     shot("2-invite", false, |a| {
-        state(a, |s| s.phase = Phase::Inviting { code: "cd1-".to_owned() + &"IL5k9QzXw7Rr2TnVb8Yp".repeat(9), relay: true })
+        state(a, |s| s.phase = Phase::Inviting { code: "cd2-".to_owned() + &"IL5k9QzXw7Rr2TnVb8Yp".repeat(5), relay: true })
+    });
+    for (light, name) in [(false, "dark"), (true, "light")] {
+        shot(&format!("20-friends-{name}"), light, |a| {
+            pals(a, false);
+            a.pals.list.lock().unwrap().wishes = vec![Wish { card: card(0), name: "Mariam".into() }];
+            a.tab = Tab::Friends;
+        });
+        shot(&format!("21-call-{name}"), light, |a| {
+            pals(a, true);
+            a.picks = vec![card(1).id];
+        });
+        shot(&format!("22-invite-{name}"), light, |a| {
+            pals(a, false);
+            a.pals.list.lock().unwrap().sent.insert(card(1).id, Sent::There);
+            state(a, |s| {
+                s.task = "Omar gets \"connection refused\" when joining my server".into();
+                s.phase = Phase::Inviting { code: "cd2-".to_owned() + &"IL5k9QzXw7Rr2TnVb8Yp".repeat(5), relay: true };
+            });
+        });
+        shot(&format!("23-group-{name}"), light, |a| {
+            pals(a, false);
+            state(a, group);
+        });
+        shot(&format!("24-more-{name}"), light, |a| {
+            pals(a, false);
+            state(a, |s| {
+                group(s);
+                s.code = Some("cd2-".to_owned() + &"IL5k9QzXw7Rr2TnVb8Yp".repeat(5));
+            });
+            a.asking = true;
+        });
+    }
+    shot("20-friends-empty", false, |a| {
+        a.pals.list.lock().unwrap().me = Some(card(0));
+        a.tab = Tab::Friends;
     });
     shot("3-session", false, |a| state(a, live));
     shot("3-session-light", true, |a| state(a, live));
@@ -427,7 +559,7 @@ fn travel() {
             snap(&mut h, steps);
         }
         state(h.state(), |s| {
-            s.phase = Phase::Inviting { code: "cd1-".to_owned() + &"IL5k9QzXw7Rr2TnVb8Yp".repeat(9), relay: true }
+            s.phase = Phase::Inviting { code: "cd2-".to_owned() + &"IL5k9QzXw7Rr2TnVb8Yp".repeat(5), relay: true }
         });
         for steps in [4, 10, 40] {
             snap(&mut h, steps);

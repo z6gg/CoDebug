@@ -18,8 +18,11 @@ pub struct Tide {
     clock: f32,
 }
 
+/// The colours along the top of the waves, from yours to your friend's.
+pub const glowing: [u32; 5] = [0xff8a3c, 0xf0508c, 0xa03cf0, 0x5a5cff, 0x4a9aff];
+
 /// A colour between the stops, from the left edge to the right one.
-fn along(stops: [u32; 5], u: f32) -> eframe::egui::Color32 {
+pub fn along(stops: [u32; 5], u: f32) -> eframe::egui::Color32 {
     let x = u.clamp(0.0, 1.0) * 4.0;
     let i = (x as usize).min(3);
     mix(hex(stops[i]), hex(stops[i + 1]), x - i as f32)
@@ -69,7 +72,7 @@ impl Tide {
             r.bottom() - bend + (bend * bend - d * d).max(0.0).sqrt()
         };
         let crest = |i: f32, u: f32| r.bottom() - high * (0.94 - 0.16 * i + 0.15 * wave(i, u, t));
-        let top = |u: f32| along([0xff8a3c, 0xf0508c, 0xa03cf0, 0x5a5cff, 0x4a9aff], u);
+        let top = |u: f32| along(glowing, u);
         let deep = |u: f32| along([0xd0266a, 0xa0289a, 0x5a28d0, 0x3a2bd8, 0x2b4bd8], u);
 
         let mut m = Mesh::default();

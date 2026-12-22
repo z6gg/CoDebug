@@ -523,6 +523,8 @@ fn list(d: &Path) -> Result<String, String> {
 
 /// A tool the agent used, waiting for its answer.
 pub struct Call {
+    /// whose PC, may be empty when there is only one
+    pub pc: String,
     pub why: String,
     pub act: Act,
     pub back: oneshot::Sender<(bool, String)>,
@@ -639,7 +641,8 @@ async fn answer(v: &Value, tx: &UnboundedSender<Call>) -> Result<Value, String> 
                 Err(e) => (false, e),
                 Ok(act) => {
                     let (back, got) = oneshot::channel();
-                    let _ = tx.send(Call { why: a["why"].as_str().unwrap_or_default().trim().into(), act, back });
+                    let word = |k: &str| a[k].as_str().unwrap_or_default().trim().to_owned();
+                    let _ = tx.send(Call { pc: word("pc"), why: word("why"), act, back });
                     got.await.unwrap_or((false, "You were stopped. End your turn now.".into()))
                 }
             };
@@ -680,6 +683,10 @@ fn tools() -> Value {
         props.insert(
             "why".into(),
             json!({"type": "string", "description": "What this is for, in a few simple words the person at that PC understands. They read it live."}),
+        );
+        props.insert(
+            "pc".into(),
+            json!({"type": "string", "description": "The name of the person whose PC it is. Only needed when several PCs are connected."}),
         );
         let must: Vec<&str> = must.iter().copied().chain(["why"]).collect();
         json!({"name": name, "description": about, "inputSchema": {"type": "object", "properties": props, "required": must}})

@@ -28,9 +28,20 @@ fn far(exe: &str, env: Vec<(String, String)>) -> String {
         ("ask_person", json!({"question": "echo hi, is it on?", "why": "only you can see it"})),
     ];
     let mut out = String::new();
-    for (name, a) in calls {
-        let r = ask(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": name, "arguments": a}}));
-        out += &format!("{name} {} {}\n", r["result"]["isError"], r["result"]["content"][0]["text"].as_str().unwrap());
+    let mut pc = String::new();
+    for (name, mut a) in calls {
+        let mut text = String::new();
+        let mut bad = Value::Null;
+        for _ in 0..2 {
+            a["pc"] = json!(pc);
+            let r = ask(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": name, "arguments": a}}));
+            bad = r["result"]["isError"].clone();
+            text = r["result"]["content"][0]["text"].as_str().unwrap().into();
+            // with several PCs it goes to whoever came last
+            let Some((_, all)) = text.split_once("Connected are: ") else { break };
+            pc = all.trim_end_matches('.').rsplit(" and ").next().unwrap().into();
+        }
+        out += &format!("{name} {bad} {text}\n");
     }
     drop(to);
     c.wait().unwrap();

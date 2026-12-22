@@ -2,6 +2,7 @@ mod changes;
 mod code;
 mod far;
 mod files;
+mod friends;
 mod glow;
 mod history;
 mod home;
@@ -9,6 +10,7 @@ mod intro;
 mod logo;
 mod motion;
 mod parts;
+mod pass;
 mod run;
 mod session;
 mod settings;
@@ -31,6 +33,7 @@ use crate::agent::{Kind, Status, What, kinds};
 use crate::core::{Core, Do, Go, Mood, Phase, Role, Sort};
 use crate::net::{self, Opts};
 use crate::notify;
+use crate::pals::{self, Pals};
 use crate::proc::{self, Job, Wake};
 use crate::snap::{Change, Snap};
 use crate::store::{self, Cfg, Log};
@@ -47,6 +50,7 @@ pub enum Tab {
     Changes,
     Run,
     History,
+    Friends,
     Settings,
 }
 
@@ -64,6 +68,8 @@ struct Seen {
     mood: Mood,
     live: bool,
     said: usize,
+    calls: usize,
+    wishes: usize,
 }
 
 impl Seen {
@@ -93,6 +99,19 @@ pub struct App {
     pub changes: Arc<Mutex<Vec<Change>>>,
     pub run: Option<Job>,
     pub code_in: String,
+    /// the friend list, and whether it is switched on
+    pub pals: Pals,
+    reach: bool,
+    /// what our friends know about us: the name, and if we are busy
+    shown: Option<(String, bool)>,
+    pal_in: String,
+    /// friends who get an invite once the session is open
+    pub picks: Vec<String>,
+    /// the box with the invite, during a session
+    pub asking: bool,
+    hosting: bool,
+    gave: f64,
+    wave: tide::Tide,
     /// whose agent is at the door, by the code we were given
     pub visit: Option<String>,
     pub words: String,
@@ -170,6 +189,15 @@ impl App {
             changes: Default::default(),
             run: None,
             code_in: String::new(),
+            pals: Pals::off(),
+            reach: false,
+            shown: None,
+            pal_in: String::new(),
+            picks: vec![],
+            asking: false,
+            hosting: false,
+            gave: -9.0,
+            wave: Default::default(),
             visit: None,
             words: String::new(),
             answer: String::new(),
@@ -267,6 +295,11 @@ impl App {
         self.toast = Some((s.into(), now));
     }
 
+    /// How others in a session can become our friends.
+    fn card(&self) -> Option<pals::Card> {
+        self.pals.list.lock().unwrap().me.clone()
+    }
+
     fn go(&self) -> Option<Go> {
         let k = self.cfg.kind;
         Some(Go {
@@ -278,6 +311,7 @@ impl App {
             name: self.cfg.name.trim().into(),
             cap: self.cfg.limit(),
             keep: self.cfg.keep,
+            card: self.card(),
         })
     }
 
@@ -296,21 +330,33 @@ impl App {
         let shared = self.core.state.clone();
         let st = shared.lock().unwrap();
         let said = st.items.iter().filter(|i| !i.mine && i.sort == Sort::Human);
-        let new = Seen { asks: st.asks.len(), mood: st.mood, live: st.phase == Phase::Live, said: said.clone().count() };
+        let (calls, wishes) = {
+            let l = self.pals.list.lock().unwrap();
+            (l.calls.clone(), l.wishes.clone())
+        };
+        let new = Seen {
+            asks: st.asks.len(),
+            mood: st.mood,
+            live: st.phase == Phase::Live,
+            said: said.clone().count(),
+            calls: calls.len(),
+            wishes: wishes.len(),
+        };
         let was = std::mem::replace(&mut self.seen, new);
         let new = &self.seen;
         let away = ctx.input(|i| i.viewport().focused == Some(false) || i.viewport().minimized == Some(true));
         if !self.probe || !away {
             return;
         }
-        let friend = st.peer.as_ref().map_or("Your friend", |p| &p.name);
-        let agent = st.peer.as_ref().filter(|_| st.role == Role::Guest).map_or(&st.agent, |p| &p.agent);
+        let friend = st.peer().map_or("Your friend", |p| &p.name);
+        let agent = st.peer().filter(|_| st.role == Role::Guest).map_or(&st.agent, |p| &p.agent);
         let changed = new.mood != was.mood;
         if self.cfg.need {
             if let Some(a) = st.asks.last().filter(|_| new.asks > was.asks) {
                 let head = match a.what {
                     What::Question => format!("{agent} has a question"),
-                    What::Other if st.role == Role::Lead => format!("{friend} wants to tell {agent} something"),
+                    _ if a.id.starts_with("knock") => format!("{} wants to join your session", a.who),
+                    What::Other if st.role == Role::Lead => format!("{} wants to tell {agent} something", a.who),
                     _ => format!("{agent} asks for your permission"),
                 };
                 self.notify(ctx, &head, if a.why.is_empty() { &a.title } else { &a.why });
@@ -336,7 +382,17 @@ impl App {
                 self.notify(ctx, &format!("{friend} is here"), "You are connected and can start.");
             }
             if let Some(i) = said.last().filter(|_| new.said > was.said) {
-                self.notify(ctx, friend, &i.text);
+                self.notify(ctx, &i.name, &i.text);
+            }
+            if let Some(c) = calls.last().filter(|_| new.calls > was.calls) {
+                self.notify(
+                    ctx,
+                    &format!("{} invites you", c.name),
+                    if c.task.is_empty() { "Open CoDebug to answer." } else { &c.task },
+                );
+            }
+            if let Some(w) = wishes.last().filter(|_| new.wishes > was.wishes) {
+                self.notify(ctx, &format!("{} wants to be friends", w.name), "Open CoDebug to answer.");
             }
         }
     }
@@ -360,7 +416,7 @@ impl App {
     fn swell(&self, act: u8, now: f64) -> (f32, f32) {
         let mood = {
             let s = self.core.state.lock().unwrap();
-            match &s.peer {
+            match s.peer() {
                 Some(q) if s.role == Role::Guest && s.mood == Mood::Idle => q.mood,
                 _ => s.mood,
             }
@@ -391,6 +447,40 @@ impl App {
                 self.choose_folder();
             }
         });
+    }
+
+    /// Keeps the friend list and the app in step.
+    fn friends(&mut self, ctx: &egui::Context, busy: bool, hosting: bool, now: f64) {
+        if self.probe && self.reach != self.cfg.reach {
+            self.reach = self.cfg.reach;
+            self.shown = None;
+            let name = self.cfg.name.trim().to_owned();
+            self.pals = match self.reach {
+                true => Pals::start(self.rt.handle(), self.wake.clone(), name, Some(store::root()), Opts::default()),
+                false => Pals::off(),
+            };
+        }
+        // not while the name is still being typed
+        let me = (self.cfg.name.trim().to_owned(), busy);
+        if self.shown.as_ref() != Some(&me) && ctx.memory(|m| m.focused().is_none()) {
+            self.pals.act(pals::Do::Me(me.0.clone(), busy));
+            self.shown = Some(me);
+        }
+        if hosting && !self.picks.is_empty() {
+            for id in std::mem::take(&mut self.picks) {
+                self.call_friend(&id);
+            }
+        }
+        if self.hosting && !hosting {
+            // the invites lead nowhere any more
+            self.pals.act(pals::Do::Hang);
+            self.asking = false;
+        }
+        self.hosting = hosting;
+        let news = std::mem::take(&mut self.pals.list.lock().unwrap().news);
+        if let Some(s) = news.last() {
+            self.tell(s, now);
+        }
     }
 
     fn take_snap(&self, dir: PathBuf) {
@@ -489,7 +579,9 @@ impl App {
                 self.logs = Some(store::logs());
             }
         }
+        let (busy, hosting) = (!matches!(st.phase, Phase::Idle | Phase::Ended), st.desk.is_some());
         drop(st);
+        self.friends(ctx, busy, hosting, now);
 
         let limit = self.cfg.limit();
         // not while the number is still being typed
@@ -532,6 +624,7 @@ impl App {
                 j.stop();
             }
             self.core.act(Do::End);
+            self.pals.act(pals::Do::Quit);
             self.ended = Some(Instant::now());
         }
     }
@@ -741,7 +834,7 @@ impl eframe::App for App {
             let phase = self.core.state.lock().unwrap().phase.clone();
             let act = match phase {
                 Phase::Idle => 0,
-                Phase::Opening | Phase::Joining | Phase::Inviting { .. } => 1,
+                Phase::Opening | Phase::Joining | Phase::Knocking | Phase::Inviting { .. } => 1,
                 Phase::Live | Phase::Ended => 2,
             };
             let scene = match self.tab {
@@ -771,11 +864,14 @@ impl eframe::App for App {
                     Tab::Changes => self.changes_page(ui, &p, now),
                     Tab::Run => self.run_page(ui, &p, now),
                     Tab::History => self.history_page(ui, &p, now),
+                    Tab::Friends => self.friends_page(ui, &p, now),
                     Tab::Settings => self.settings_page(ui, &p),
                 });
             });
         });
         self.popups(&ctx, &p, now);
+        self.invite_box(&ctx, &p, now);
+        self.callers(&ctx, &p, now);
         motion::leftovers(&ctx, still);
         self.curtain(&ctx, &p);
         self.farewell(&ctx, &p);

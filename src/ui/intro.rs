@@ -305,11 +305,6 @@ impl App {
             };
             self.tide.go(ui, high, false);
             self.tide.draw(&paint, r, 0.0, p);
-            // the bars of a cinema screen, which open when the two meet
-            let tall = r.height() * 0.13 * (1.0 - soft(span(t, acts[2] + 0.4, acts[3] + 0.5)));
-            for top in [r.top(), r.bottom() - tall] {
-                paint.rect_filled(Rect::from_min_size(pos2(r.left(), top), vec2(r.width(), tall)), 0, p.bg);
-            }
         } else {
             self.tide.go(ui, (0.0, 0.0), still);
             self.tide.draw(&paint, r, 0.0, p);

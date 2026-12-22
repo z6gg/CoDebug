@@ -23,13 +23,14 @@ impl App {
         // whoever has the agent, its name and what it is up to
         let (agent, friend, busy, theirs) = {
             let s = shared.lock().unwrap();
-            let q = s.peer.clone().unwrap_or_default();
+            let q = s.peer().cloned().unwrap_or_default();
+            let waits = s.peers.iter().find(|p| p.mood == Mood::Asking).map(|p| p.name.clone());
             let (a, m) = if role == Role::Guest { (q.agent.clone(), q.mood) } else { (s.agent.clone(), s.mood) };
             (
                 a,
-                q.name,
+                if role == Role::Guest { q.name } else { s.names() },
                 m == Mood::Working && (role != Role::Guest || s.asks.is_empty() && mood != Mood::Paused),
-                (q.mood, s.theirs, s.held),
+                (waits, q.theirs, s.held),
             )
         };
         // the link card needs room, a narrow window has the same facts in the title bar
@@ -44,7 +45,11 @@ impl App {
                         ui,
                         |ui| {
                             ui.set_width(ui.available_width());
-                            wire::card(ui, p, &shared.lock().unwrap(), &self.pulses, self.cfg.still);
+                            let spots = wire::card(ui, p, &shared.lock().unwrap(), &self.pulses, self.cfg.still);
+                            self.meet(ui, p, &spots, now);
+                            if live && self.hosting && nav(ui, p, ic::USER_PLUS, "Invite someone", "", false, false) {
+                                self.asking = true;
+                            }
                             ui.add_space(4.0);
                             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
                             ui.painter().rect_filled(r, 0, p.line);
@@ -56,6 +61,7 @@ impl App {
                             };
                             if role == Role::Lead {
                                 let word = match theirs.1 {
+                                    _ if self.crowd() > 1 => "Each of them decides what it may do there",
                                     Some(Access::Read) => "It may only look around there",
                                     Some(Access::Ask) => "Your friend approves every change",
                                     Some(Access::Edit) => "Your friend gave it free access",
@@ -143,8 +149,8 @@ impl App {
                             parts::item(ui, p, usize::MAX, &i, 0.75, self.cfg.still);
                         }
                         let busy = live && busy && st.draft.trim().is_empty();
-                        let word = match theirs.0 {
-                            Mood::Asking if role == Role::Lead => format!("Waiting for {friend}'s answer"),
+                        let word = match &theirs.0 {
+                            Some(who) if role == Role::Lead => format!("Waiting for {who}'s answer"),
                             _ => format!("{agent} is working"),
                         };
                         grow(ui, egui::Id::unique("busy"), p.still, |ui| {
@@ -164,7 +170,9 @@ impl App {
     fn approval(&mut self, ui: &mut Ui, p: &Pal, a: &Ask, agent: &str, friend: &str, role: Role) {
         let asked = a.what == What::Question;
         // the friend wants to tell our agent something
-        let pass = role == Role::Lead && a.what == What::Other;
+        let knock = a.id.starts_with("knock");
+        let pass = role == Role::Lead && a.what == What::Other && !knock;
+        let friend = if a.who.is_empty() { friend } else { a.who.as_str() };
         ui.scope(|ui| {
             let res = Frame::new()
                 .fill(p.panel)
@@ -177,6 +185,7 @@ impl App {
                         ui.label(RichText::new(ic::SHIELD_CHECK).font(reg(18.0)).color(p.you));
                         let what = a.title[..1].to_lowercase() + &a.title[1..];
                         let word = match role {
+                            _ if knock => format!("{friend} wants to join"),
                             _ if asked => format!("{agent} has a question for you"),
                             _ if pass => format!("{friend} wants to tell {agent}"),
                             Role::Lead => format!("{agent} wants to {what} on {friend}'s PC"),
@@ -199,7 +208,7 @@ impl App {
                                     Some(b'-') => p.bad,
                                     _ => p.text,
                                 };
-                                say(ui, l, if asked || pass { reg(14.0) } else { mono(13.0) }, c);
+                                say(ui, l, if asked || pass || knock { reg(14.0) } else { mono(13.0) }, c);
                             }
                         });
                     });
@@ -227,7 +236,21 @@ impl App {
                     }
                     ui.horizontal(|ui| {
                         let mut r = None;
-                        if btn(ui, p, Look::Main, ic::CHECK, if pass { "Pass it on" } else { "Allow once" }).clicked() {
+                        if btn(
+                            ui,
+                            p,
+                            Look::Main,
+                            ic::CHECK,
+                            if knock {
+                                "Let them in"
+                            } else if pass {
+                                "Pass it on"
+                            } else {
+                                "Allow once"
+                            },
+                        )
+                        .clicked()
+                        {
                             r = Some(Reply::Once);
                         }
                         if a.keep && btn(ui, p, Look::Plain, "", "Allow for this session").clicked() {
@@ -243,6 +266,65 @@ impl App {
                 });
             ring(ui, p, res.response.rect, 16.0, 0.75);
         });
+    }
+
+    fn crowd(&self) -> usize {
+        self.core.state.lock().unwrap().peers.len()
+    }
+
+    /// A small button next to everyone who is not a friend yet.
+    fn meet(&mut self, ui: &mut Ui, p: &Pal, spots: &[(u32, egui::Rect)], now: f64) {
+        let peers = self.core.state.lock().unwrap().peers.clone();
+        for (id, r) in spots {
+            let Some(q) = peers.iter().find(|q| q.id == *id) else { continue };
+            let Some(c) = q.card.clone().filter(|_| self.cfg.reach) else { continue };
+            let (known, asked) = {
+                let l = self.pals.list.lock().unwrap();
+                (l.friends.iter().any(|f| f.id == c.id), l.asked.iter().any(|a| a.id == c.id))
+            };
+            if known {
+                continue;
+            }
+            let mut one = ui.new_child(egui::UiBuilder::new().max_rect(*r).id_salt(("meet", id)));
+            if asked {
+                one.painter().text(r.center(), egui::Align2::CENTER_CENTER, ic::HOURGLASS_MEDIUM, reg(15.0), p.faint);
+            } else if icon_btn(&mut one, p, ic::USER_PLUS, &format!("Add {} as a friend", q.name)).clicked() {
+                self.pals.act(crate::pals::Do::Meet(c));
+                self.tell(&format!("Asking {} to be friends", q.name), now);
+            }
+        }
+    }
+
+    /// Asks more people along while the session runs.
+    pub fn invite_box(&mut self, ctx: &egui::Context, p: &Pal, now: f64) {
+        let code = self.core.state.lock().unwrap().code.clone();
+        let Some(code) = code.filter(|_| self.asking && self.live()) else { return };
+        let frame = Frame::new().fill(p.panel).stroke(Stroke::new(1.0, p.line)).corner_radius(18).inner_margin(24);
+        let mut close = false;
+        let m = super::motion::dialog(ctx, "invite-box", frame, p.still, |ui| {
+            ui.set_width(520.0);
+            say(ui, "Invite someone", bold(20.0), p.text);
+            say(
+                ui,
+                "Up to eight people fit in one session. Whoever uses this code waits until you let them in.",
+                reg(14.0),
+                p.muted,
+            );
+            ui.add_space(6.0);
+            if self.ticket(ui, p, &code, 520.0, now) {
+                self.copy_code(ui, &code, now);
+            }
+            ui.add_space(6.0);
+            self.ask_along(ui, p);
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                self.copy_btn(ui, p, &code, now);
+                close = btn(ui, p, Look::Quiet, "", "Close").clicked();
+            });
+        });
+        if close || m.should_close() {
+            self.asking = false;
+        }
     }
 
     /// Says why nothing is happening, with the one button that gets it going again.
@@ -300,6 +382,7 @@ impl App {
             ScrollArea::vertical().max_height(tall).min_scrolled_height(tall).show(ui, |ui| {
                 let hint = match talk {
                     _ if to_friend && guest => format!("Write to {friend}"),
+                    _ if to_friend && self.crowd() > 1 => "Write to everyone".to_owned(),
                     _ if to_friend => "Write to your friend".to_owned(),
                     Talk::Check if guest => format!("Ask {agent} for something, {friend} passes it on"),
                     _ => format!("Tell {agent} something"),
@@ -312,7 +395,8 @@ impl App {
                 go = r.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
             });
             ui.horizontal(|ui| {
-                let names = if guest { [agent, friend] } else { ["My agent", "Friend"] };
+                let names =
+                    if guest { [agent, friend] } else { ["My agent", if self.crowd() > 1 { "Everyone" } else { "Friend" }] };
                 if !(guest && talk == Talk::No)
                     && let Some(n) = seg(ui, p, "to", &names, to_friend as usize)
                 {

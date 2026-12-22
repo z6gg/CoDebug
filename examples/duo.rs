@@ -19,7 +19,17 @@ fn go(kind: &str, dir: &str, name: &str) -> Go {
     };
     let model = if kind == Kind::Claude { "haiku" } else { "" };
     let exe = kind.find().expect("agent not installed");
-    Go { kind, exe, dir: dir.into(), access: Access::Ask, model: model.into(), name: name.into(), cap: 8, keep: false }
+    Go {
+        kind,
+        exe,
+        dir: dir.into(),
+        access: Access::Ask,
+        model: model.into(),
+        name: name.into(),
+        cap: 8,
+        keep: false,
+        card: None,
+    }
 }
 
 #[tokio::main]

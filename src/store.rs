@@ -50,6 +50,8 @@ pub struct Cfg {
     /// play the start animation, and the one for closing
     pub intro: bool,
     pub outro: bool,
+    /// friends can see that we are online, and send us invites
+    pub reach: bool,
     pub models: [String; 3],
     pub cmds: Vec<String>,
 }
@@ -85,6 +87,7 @@ impl Default for Cfg {
             ready: false,
             intro: true,
             outro: true,
+            reach: true,
             models: Default::default(),
             cmds: vec![],
         }

@@ -170,6 +170,8 @@ pub struct Ask {
     /// what the agent says it is for, and what to look out for
     pub why: String,
     pub warn: String,
+    /// whose PC or whose words it is about, when that is not clear
+    pub who: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -471,6 +473,7 @@ impl Driver for Claude {
                     keep,
                     why: String::new(),
                     warn: String::new(),
+                    who: String::new(),
                 }));
                 self.asks.insert(id, q.clone());
             }
@@ -680,6 +683,7 @@ impl Codex {
                 keep: true,
                 why: String::new(),
                 warn: String::new(),
+                who: String::new(),
             },
             "item/fileChange/requestApproval" => {
                 let (paths, diff) = self.edits.get(p["itemId"].as_str().unwrap_or_default()).cloned().unwrap_or_default();
@@ -692,6 +696,7 @@ impl Codex {
                     keep: true,
                     why: String::new(),
                     warn: String::new(),
+                    who: String::new(),
                 }
             }
             // things we never grant, answered so the turn does not hang
@@ -911,6 +916,7 @@ impl Driver for Acp {
                     keep: true,
                     why: String::new(),
                     warn: String::new(),
+                    who: String::new(),
                 }));
             }
             _ if !v["id"].is_null() => {

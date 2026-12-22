@@ -4,7 +4,7 @@ use egui_phosphor::regular as ic;
 use super::glow::Glow;
 use super::glow::ring;
 use super::intro::soft;
-use super::motion::{arrive, grow, hop_from, swap};
+use super::motion::{arrive, grow, swap};
 use super::parts::{Look, btn, btn_on, card, chip, column, composer, edit, menu, pick, say, shimmer, title};
 use super::theme::{Pal, bold, med, mono, reg};
 use super::{App, Relay};
@@ -120,6 +120,7 @@ impl App {
             });
         });
         grow(ui, egui::Id::unique("start-help"), p.still, |ui| self.agent_help(ui, p));
+        self.guest_list(ui, p);
     }
 
     /// What is in the way when the chosen agent can't be used yet, and the button that fixes it.
@@ -159,7 +160,7 @@ impl App {
         );
     }
 
-    fn missing(&self, host: bool) -> Option<&'static str> {
+    pub fn missing(&self, host: bool) -> Option<&'static str> {
         if self.agent_status(self.cfg.kind) != Status::Ready {
             return Some("Your agent has to be ready first");
         }
@@ -205,6 +206,8 @@ impl App {
         let (word, why) = match code {
             Some(Code::Help(_)) => ("Continue", None),
             Some(Code::Pair) if far => ("Go to Together", None),
+            Some(Code::Friend) => ("Add friend", None),
+            Some(Code::Old) => ("Join session", Some("This code comes from an older CoDebug. Your friend has to update theirs")),
             _ if far => ("Continue", None),
             _ => ("Join session", self.missing(false)),
         };
@@ -227,6 +230,9 @@ impl App {
                             match code {
                                 Some(Code::Help(name)) => (self.cfg.remote, self.visit) = (true, Some(name)),
                                 Some(Code::Pair) if far => self.cfg.remote = false,
+                                Some(Code::Friend) => {
+                                    self.pals.act(crate::pals::Do::Add(std::mem::take(&mut self.code_in)));
+                                }
                                 _ => {
                                     if let Some(g) = self.go() {
                                         self.core.act(Do::Join(g, std::mem::take(&mut self.code_in)));
@@ -313,8 +319,22 @@ impl App {
         });
     }
 
+    pub fn copy_code(&mut self, ui: &Ui, code: &str, now: f64) {
+        ui.ctx().copy_text(code.to_owned());
+        self.copied = now;
+        ui.ctx().request_repaint_after_secs(1.7);
+    }
+
+    pub fn copy_btn(&mut self, ui: &mut Ui, p: &Pal, code: &str, now: f64) {
+        let fresh = now - self.copied < 1.6;
+        let (pic, word) = if fresh { (ic::CHECK, "Copied") } else { (ic::COPY, "Copy code") };
+        if btn(ui, p, Look::Main, pic, word).clicked() {
+            self.copy_code(ui, code, now);
+        }
+    }
+
     pub fn wait_page(&mut self, ui: &mut Ui, p: &Pal, phase: &Phase, now: f64) {
-        ui.add_space((ui.available_height() - 420.0).max(20.0) / 2.0);
+        ui.add_space((ui.available_height() - 560.0).max(20.0) / 2.0);
         ui.horizontal(|ui| {
             ui.add_space((ui.available_width() - 560.0).max(0.0) / 2.0);
             ui.vertical(|ui| {
@@ -331,38 +351,22 @@ impl App {
                     Phase::Inviting { code, relay } => {
                         title(ui, p, "Send this code to your friend");
                         let hint = if far {
-                            "They paste it into CoDebug on their PC and choose what your agent may do there. They need no agent of their own. The code works once."
+                            "They paste it into CoDebug on their PC and choose what your agent may do there. They need no agent of their own."
                         } else {
-                            "They paste it into CoDebug on their PC. It lets one person in, for this session only, so send it privately."
+                            "They paste it into CoDebug on their PC. More people can use the same code, and you let each of them in."
                         };
                         say(ui, hint, reg(15.0), p.muted);
-                        ui.add_space(12.0);
-                        // the code writes itself into the box
-                        let key = egui::Id::unique(("code", code));
-                        let k = hop_from(ui.ctx(), key, 0.0, 1.0, 1.1, p.still).clamp(0.0, 1.0);
-                        let n = code.char_indices().nth((k * code.chars().count() as f32) as usize).map_or(code.len(), |c| c.0);
-                        let res = Frame::new().fill(p.panel).stroke(Stroke::new(1.0, p.line)).corner_radius(12).inner_margin(16).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            let mut job = egui::text::LayoutJob::simple(code[..n].to_owned(), mono(13.0), p.friend, ui.available_width());
-                            job.append(&code[n..], 0.0, egui::TextFormat::simple(mono(13.0), p.line));
-                            job.wrap.break_anywhere = true;
-                            ui.add(Label::new(ui.painter().layout_job(job)));
-                        });
-                        let flash = (1.0 - (now - self.copied) as f32 / 1.2).clamp(0.0, 1.0);
-                        ring(ui, p, res.response.rect, 12.0, 0.6 * k + 0.7 * soft(flash));
+                        ui.add_space(14.0);
+                        if self.ticket(ui, p, code, 560.0, now) {
+                            self.copy_code(ui, code, now);
+                        }
                         if !relay {
                             ui.add_space(4.0);
                             say(ui, "The internet relay is not reachable from here, so your friend has to be on the same Radmin VPN, Tailscale or Wi-Fi network.", reg(14.0), p.bad);
                         }
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
-                            let fresh = now - self.copied < 1.6;
-                            let (pic, word) = if fresh { (ic::CHECK, "Copied") } else { (ic::COPY, "Copy code") };
-                            if btn(ui, p, Look::Main, pic, word).clicked() {
-                                ui.ctx().copy_text(code.clone());
-                                self.copied = now;
-                                ui.ctx().request_repaint_after_secs(1.7);
-                            }
+                            self.copy_btn(ui, p, code, now);
                             if btn(ui, p, Look::Plain, ic::DOWNLOAD_SIMPLE, "Copy the app's link").on_hover_text("For a friend who doesn't have CoDebug yet").clicked() {
                                 ui.ctx().copy_text("https://github.com/z6gg/CoDebug/releases/latest".into());
                                 self.tell("Link copied", now);
@@ -371,6 +375,16 @@ impl App {
                                 self.core.act(Do::Reset);
                             }
                         });
+                        ui.add_space(14.0);
+                        self.ask_along(ui, p);
+                    }
+                    Phase::Knocking => {
+                        shimmer(ui, p, "Waiting for them to let you in", bold(24.0), 560.0);
+                        say(ui, "The session already runs, so whoever opened it has to say yes first.", reg(15.0), p.muted);
+                        ui.add_space(12.0);
+                        if btn(ui, p, Look::Quiet, "", "Cancel").clicked() {
+                            self.core.act(Do::Reset);
+                        }
                     }
                     other => {
                         let join = *other == Phase::Joining;

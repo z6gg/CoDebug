@@ -166,11 +166,12 @@ impl App {
             Tab::Changes => "Changes".into(),
             Tab::Run => "Run".into(),
             Tab::History => self.logs.iter().flatten().nth(self.log_at).map_or("Past session".into(), |l| l.task.clone()),
+            Tab::Friends => "Friends".into(),
             Tab::Settings => "Settings".into(),
         };
         let spot = Rect::from_min_max(pos2(x, r.top()), pos2(end.max(x), r.bottom()));
         let mut c = ui.new_child(UiBuilder::new().max_rect(spot));
-        let dir = dir.filter(|_| self.tab != Tab::Settings && self.local());
+        let dir = dir.filter(|_| !matches!(self.tab, Tab::Settings | Tab::Friends) && self.local());
         swap(&mut c, Id::unique("page-name"), (&dir, &page), 7.0, p.still, |ui| {
             let paint = ui.painter();
             let mut x = x;
@@ -253,6 +254,17 @@ impl App {
                 self.go_to(Tab::Session, now);
             }
             open = open.or(on.then_some(r));
+            let (there, new) = {
+                let l = self.pals.list.lock().unwrap();
+                (l.friends.iter().filter(|f| f.on).count(), !l.wishes.is_empty())
+            };
+            let word = if there > 0 { format!("{there} online") } else { String::new() };
+            let on = self.tab == Tab::Friends;
+            let (f, _, hit) = nav_row(ui, p, ic::USERS, "Friends", &word, on, new);
+            if hit {
+                self.go_to(Tab::Friends, now);
+            }
+            open = open.or(on.then_some(f));
             let n = self.changes.lock().unwrap().len();
             let count = if n > 0 { n.to_string() } else { String::new() };
             // while our agent works elsewhere, the folder on this PC has no part in it

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use codebug::agent::{Access, Kind, Reply, What};
 use codebug::core::{Core, Do, Go, Mood, Phase, Sort, State, Talk};
 use codebug::net::Opts;
+use codebug::pals::{self, List, Pals, Sent};
 
 fn mock() -> PathBuf {
     let name = format!("mock{}", std::env::consts::EXE_SUFFIX);
@@ -18,7 +19,17 @@ fn mock() -> PathBuf {
 }
 
 fn go(kind: Kind, access: Access, name: &str) -> Go {
-    Go { kind, exe: mock(), dir: std::env::temp_dir(), access, model: String::new(), name: name.into(), cap: 40, keep: false }
+    Go {
+        kind,
+        exe: mock(),
+        dir: std::env::temp_dir(),
+        access,
+        model: String::new(),
+        name: name.into(),
+        cap: 40,
+        keep: false,
+        card: None,
+    }
 }
 
 async fn until<R>(c: &Core, what: &str, f: impl Fn(&State) -> Option<R>) -> R {
@@ -27,7 +38,7 @@ async fn until<R>(c: &Core, what: &str, f: impl Fn(&State) -> Option<R>) -> R {
         {
             let s = c.state.lock().unwrap();
             for a in &s.asks {
-                assert!(a.detail.contains("echo hi"), "{a:?}");
+                assert!(a.detail.contains("echo hi") || a.id.starts_with("knock"), "{a:?}");
                 c.act(match a.what {
                     What::Question => Do::Words(a.id.clone(), "yes it is".into()),
                     _ => Do::Answer(a.id.clone(), Reply::Once),
@@ -76,12 +87,12 @@ async fn session(a: Kind, b: Kind, guest_access: Access, opts: Opts) {
     assert!(said[2].0 && said[2].1.ends_with("is happy"));
     until(&host, "chat", |s| s.items.iter().any(|i| i.sort == Sort::Human && i.text == "hi from bob").then_some(())).await;
 
-    // the code let one person in, so a third one is turned away
-    let third = new();
-    third.act(Do::Join(go(b, Access::Ask, "Eve"), code));
     host.act(Do::End);
     until(&guest, "goodbye", |s| (s.phase == Phase::Ended).then_some(())).await;
-    assert_ne!(third.state.lock().unwrap().phase, Phase::Live);
+    let late = new();
+    late.act(Do::Join(go(b, Access::Ask, "Eve"), code));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_ne!(late.state.lock().unwrap().phase, Phase::Live);
 }
 
 const local: Opts = Opts { relay: false, direct: true };
@@ -181,4 +192,160 @@ async fn codex_asks_its_own_user_too() {
 #[tokio::test(flavor = "multi_thread")]
 async fn antigravity_may_only_look() {
     remote(Kind::Antigravity, Access::Edit, Access::Read).await;
+}
+
+async fn invite(c: &Core) -> String {
+    until(c, "invite", |s| match &s.phase {
+        Phase::Inviting { code, .. } => Some(code.clone()),
+        _ => None,
+    })
+    .await
+}
+
+fn said(s: &State) -> Vec<(String, String)> {
+    s.items.iter().filter(|i| i.sort == Sort::Agent).map(|i| (i.name.clone(), i.why.clone())).collect()
+}
+
+/// Three agents in one conversation: they take turns, and everyone reads everything.
+#[tokio::test(flavor = "multi_thread")]
+async fn three_work_together() {
+    let rt = tokio::runtime::Handle::current();
+    let new = || Core::new(&rt, Arc::new(|| {}), Opts { relay: false, direct: true }, false);
+    let (ann, bob, cat) = (new(), new(), new());
+    ann.act(Do::Host(go(Kind::Claude, Access::Ask, "Ann"), "the port is closed".into()));
+    let code = invite(&ann).await;
+    // nobody writes before all three are there
+    bob.act(Do::Join(go(Kind::Codex, Access::Ask, "Bob"), code.clone()));
+    until(&bob, "bob live", |s| (s.phase == Phase::Live).then_some(())).await;
+    bob.act(Do::Pause(true));
+
+    // the same code again, so ann is asked first, and the name is taken
+    cat.act(Do::Join(go(Kind::Antigravity, Access::Ask, "bob"), code));
+    let three = |s: &State| (s.peers.len() == 2 && s.peers.iter().all(|p| p.up)).then(|| s.names());
+    let (a, b, c) =
+        tokio::join!(until(&ann, "ann sees two", three), until(&bob, "bob sees two", three), until(&cat, "cat sees two", three));
+    assert_eq!((a.as_str(), b.as_str(), c.as_str()), ("Bob and bob 2", "Ann and bob 2", "Ann and Bob"));
+    until(&cat, "what was said before", |s| (!said(s).is_empty()).then_some(())).await;
+
+    bob.act(Do::Pause(false));
+    let solved = |s: &State| (s.mood == Mood::Solved).then(|| said(s));
+    let (a, b, c) =
+        tokio::join!(until(&ann, "ann done", solved), until(&bob, "bob done", solved), until(&cat, "cat done", solved));
+    let names = |v: &[(String, String)]| v.iter().map(|m| m.0.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&a), ["Claude", "Codex (Bob)", "Antigravity (bob 2)", "Claude"], "{a:?}");
+    assert_eq!(names(&b), ["Claude", "Codex", "Antigravity (bob 2)", "Claude (Ann)"], "{b:?}");
+    assert_eq!(c.len(), 4, "{c:?}");
+    assert_eq!((a[1].1.as_str(), a[2].1.as_str(), c[1].1.as_str()), ("to bob 2", "to you", "to you"));
+
+    cat.act(Do::Chat("hi all".into()));
+    let heard = |s: &State| s.items.iter().any(|i| i.text == "hi all" && i.name == "bob 2").then_some(());
+    tokio::join!(until(&ann, "chat", heard), until(&bob, "chat through ann", heard));
+    // one of them can go without ending it for the others
+    bob.act(Do::End);
+    let two = |s: &State| (s.peers.len() == 1).then_some(s.phase.clone());
+    let (a, c) = tokio::join!(until(&ann, "bob gone", two), until(&cat, "bob gone too", two));
+    assert_eq!((a, c), (Phase::Live, Phase::Live));
+    ann.act(Do::End);
+    until(&cat, "goodbye", |s| (s.phase == Phase::Ended).then_some(())).await;
+}
+
+/// One agent and two PCs that need help.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_agent_helps_two() {
+    let _ = codebug::remote::program.set(env!("CARGO_BIN_EXE_codebug").into());
+    let rt = tokio::runtime::Handle::current();
+    let new = || Core::new(&rt, Arc::new(|| {}), Opts { relay: false, direct: true }, false);
+    let (ann, bob, cat) = (new(), new(), new());
+    let dir = |n: &str| {
+        let d = std::env::temp_dir().join(format!("cd-two-{n}-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    };
+    let (d1, d2) = (dir("bob"), dir("cat"));
+    let guest = |name: &str, dir: &PathBuf| Go { dir: dir.clone(), exe: PathBuf::new(), ..go(Kind::Claude, Access::Edit, name) };
+    ann.act(Do::Lead(go(Kind::Claude, Access::Edit, "Ann"), "the port is closed".into(), Talk::Check));
+    let code = invite(&ann).await;
+    bob.act(Do::Guest(guest("Bob", &d1), code.clone()));
+    let solved = |s: &State| (s.mood == Mood::Solved).then_some(());
+    tokio::join!(until(&ann, "first done", solved), until(&bob, "bob done", solved));
+    assert!(d1.join("made.txt").exists() && !d2.join("made.txt").exists());
+    let before = bob.state.lock().unwrap().items.iter().filter(|i| i.sort == Sort::Step).count();
+
+    cat.act(Do::Guest(guest("Cat", &d2), code));
+    until(&cat, "cat done", solved).await;
+    assert!(d2.join("made.txt").exists());
+    let on = |s: &State| s.items.iter().filter(|i| i.name.ends_with("on Cat's PC")).count();
+    assert_eq!(on(&ann.state.lock().unwrap()), 4);
+    let after = bob.state.lock().unwrap().items.iter().filter(|i| i.sort == Sort::Step).count();
+    assert_eq!(before, after, "nothing of this happens on the other PC");
+    ann.act(Do::End);
+    until(&bob, "goodbye", |s| (s.phase == Phase::Ended).then_some(())).await;
+    let _ = (std::fs::remove_dir_all(d1), std::fs::remove_dir_all(d2));
+}
+
+async fn wait<R>(p: &Pals, what: &str, f: impl Fn(&List) -> Option<R>) -> R {
+    let t = Instant::now();
+    loop {
+        if let Some(r) = f(&p.list.lock().unwrap()) {
+            return r;
+        }
+        assert!(t.elapsed() < Duration::from_secs(40), "no {what}: {:?}", p.list.lock().unwrap().news);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Becoming friends, a call, and joining with it, without any code going around.
+#[tokio::test(flavor = "multi_thread")]
+async fn friends_call_each_other() {
+    let rt = tokio::runtime::Handle::current();
+    let opts = Opts { relay: false, direct: true };
+    let home = std::env::temp_dir().join(format!("cd-pals-{}", std::process::id()));
+    let new = |n: &str, home: Option<PathBuf>| Pals::start(&rt, Arc::new(|| {}), n.into(), home, opts);
+    let (ann, bob) = (new("Ann", Some(home.clone())), new("Bob", None));
+    let me = |l: &List| l.me.clone();
+    let (a, b) = (wait(&ann, "ann's card", me).await, wait(&bob, "bob's card", me).await);
+
+    ann.act(pals::Do::Meet(b.clone()));
+    let name = wait(&bob, "request", |l| l.wishes.first().map(|w| (w.name.clone(), w.card.id.clone()))).await;
+    assert_eq!(name, ("Ann".into(), a.id.clone()));
+    assert!(bob.list.lock().unwrap().friends.is_empty() && ann.list.lock().unwrap().friends.is_empty(), "only after a yes");
+    bob.act(pals::Do::Yes(a.id.clone()));
+    let there = |l: &List| l.friends.first().filter(|f| f.on).map(|f| f.name.clone());
+    assert_eq!(wait(&ann, "bob online", there).await, "Bob");
+    assert_eq!(wait(&bob, "ann online", there).await, "Ann");
+
+    let new_core = || Core::new(&rt, Arc::new(|| {}), opts, false);
+    let (host, guest) = (new_core(), new_core());
+    host.act(Do::Host(go(Kind::Claude, Access::Ask, "Ann"), "the port is closed".into()));
+    invite(&host).await;
+    let code = host.state.lock().unwrap().desk.as_ref().unwrap().invite().unwrap();
+    ann.act(pals::Do::Call { to: b.id.clone(), code: code.clone(), task: "the port is closed".into(), far: false });
+    let call = wait(&bob, "call", |l| l.calls.first().cloned()).await;
+    assert_eq!((call.name.as_str(), call.task.as_str(), call.far), ("Ann", "the port is closed", false));
+    wait(&ann, "delivery", |l| (l.sent.get(&b.id) == Some(&Sent::There)).then_some(())).await;
+    bob.act(pals::Do::Reply(call.code.clone(), true));
+    guest.act(Do::Join(go(Kind::Codex, Access::Ask, "Bob"), call.code));
+    until(&guest, "guest live", |s| (s.phase == Phase::Live).then_some(())).await;
+    host.act(Do::End);
+
+    // a stranger can't call, and a no is passed on
+    ann.act(pals::Do::Call { to: b.id.clone(), code: code.clone(), task: String::new(), far: false });
+    wait(&bob, "second call", |l| l.calls.first().cloned()).await;
+    bob.act(pals::Do::Reply(code.clone(), false));
+    wait(&ann, "no", |l| (l.sent.get(&b.id) == Some(&Sent::No)).then_some(())).await;
+    let eve = new("Eve", None);
+    wait(&eve, "eve's card", me).await;
+    eve.act(pals::Do::Call { to: b.id.clone(), code, task: String::new(), far: false });
+    wait(&eve, "refusal", |l| (l.sent.get(&b.id) == Some(&Sent::Lost)).then_some(())).await;
+    assert!(bob.list.lock().unwrap().calls.is_empty());
+
+    // the same person after a restart
+    ann.act(pals::Do::Quit);
+    wait(&bob, "ann offline", |l| l.friends.first().filter(|f| !f.on).map(|_| ())).await;
+    let again = new("Ann", Some(home.clone()));
+    assert_eq!(wait(&again, "the same card", me).await.id, a.id);
+    wait(&bob, "ann back", there).await;
+    bob.act(pals::Do::Drop(a.id));
+    wait(&again, "bob gone", |l| l.friends.is_empty().then_some(())).await;
+    let _ = std::fs::remove_dir_all(home);
 }

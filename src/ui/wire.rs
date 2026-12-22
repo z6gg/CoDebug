@@ -3,10 +3,10 @@
 use eframe::egui::{Align2, Color32, Id, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use egui_phosphor::regular as ic;
 
-use super::motion::{leap, swap};
+use super::motion::{hop, leap, swap};
 use super::parts::{cut, mix, spinner};
 use super::theme::{Pal, bold, med, reg};
-use crate::core::{Mood, Phase, Role, State};
+use crate::core::{Mood, Peer, Phase, Role, State};
 
 pub const flight: f64 = 0.9;
 
@@ -24,27 +24,27 @@ pub fn mood_text(agent: &str, m: Mood, note: &str) -> String {
     }
 }
 
-/// What goes on at both ends while they are connected.
-fn words(st: &State) -> (String, String) {
-    let q = st.peer.clone().unwrap_or_default();
-    match st.role {
-        Role::Pair => (mood_text(&st.agent, st.mood, ""), mood_text(&q.agent, q.mood, &q.note)),
-        Role::Lead => {
-            let theirs = match q.mood {
-                Mood::Asking => format!("Waiting for {}'s answer", q.name),
-                Mood::Paused => format!("{} paused it", q.name),
-                _ => "Your agent works here".into(),
-            };
-            (mood_text(&st.agent, st.mood, ""), theirs)
-        }
-        Role::Guest => {
-            let mine = match st.mood {
-                Mood::Asking => "Waiting for your answer".into(),
-                Mood::Paused => "You paused it".into(),
-                _ => format!("{} works here", q.agent),
-            };
-            (mine, mood_text(&q.agent, q.mood, &q.note))
-        }
+/// What goes on at our end while we are connected.
+fn ours(st: &State) -> String {
+    if st.role != Role::Guest {
+        return mood_text(&st.agent, st.mood, "");
+    }
+    match st.mood {
+        Mood::Asking => "Waiting for your answer".into(),
+        Mood::Paused => "You paused it".into(),
+        _ => format!("{} works here", st.peer().map_or("The agent", |q| &q.agent)),
+    }
+}
+
+/// And at the end of one of the others.
+fn theirs(st: &State, q: &Peer) -> String {
+    match (st.role, q.mood) {
+        (Role::Lead, Mood::Asking) => format!("Waiting for {}'s answer", q.name),
+        (Role::Lead, Mood::Paused) => format!("{} paused it", q.name),
+        (Role::Lead, _) => "Your agent works here".into(),
+        // someone else who gets help from the same agent
+        _ if q.agent.is_empty() => "Is here too".into(),
+        _ => mood_text(&q.agent, q.mood, &q.note),
     }
 }
 
@@ -54,13 +54,14 @@ pub fn show(ui: &mut Ui, p: &Pal, st: &State, ready: &str, pulses: &[(f64, bool)
     let live = st.phase == Phase::Live;
     let paint = ui.painter().clone();
 
-    let mine = if live { words(st).0 } else { ready.into() };
-    let (name, theirs) = match (&st.peer, &st.phase) {
-        (Some(q), Phase::Live) if st.up => (format!("{}'s PC", q.name), words(st).1),
+    let mine = if live { ours(st) } else { ready.into() };
+    let (name, theirs) = match (st.peer(), &st.phase) {
+        (Some(q), Phase::Live) if st.up => (format!("{}'s PC", q.name), theirs(st, q)),
         (Some(q), Phase::Live) => (format!("{}'s PC", q.name), "Offline".into()),
         (Some(q), _) => (format!("{}'s PC", q.name), "Session ended".into()),
         (_, Phase::Opening | Phase::Inviting { .. }) => ("Friend's PC".into(), "Not here yet".into()),
         (_, Phase::Joining) => ("Friend's PC".into(), "Connecting".into()),
+        (_, Phase::Knocking) => ("Friend's PC".into(), "They have to let you in".into()),
         _ => ("Friend's PC".into(), "Nobody yet".into()),
     };
 
@@ -79,7 +80,7 @@ pub fn show(ui: &mut Ui, p: &Pal, st: &State, ready: &str, pulses: &[(f64, bool)
     if live && st.mood == Mood::Working {
         spinner(ui, a.right_top() + vec2(-3.0, 3.0), 6.0, p.you, still);
     }
-    if live && st.up && st.peer.as_ref().is_some_and(|q| q.mood == Mood::Working) {
+    if live && st.up && st.peer().is_some_and(|q| q.mood == Mood::Working) {
         spinner(ui, b.left_top() + vec2(3.0, 3.0), 6.0, p.friend, still);
     }
     if live && st.mood == Mood::Asking {
@@ -110,7 +111,7 @@ pub fn show(ui: &mut Ui, p: &Pal, st: &State, ready: &str, pulses: &[(f64, bool)
             ui.ctx().request_repaint();
         }
     } else {
-        let seeking = matches!(st.phase, Phase::Opening | Phase::Inviting { .. } | Phase::Joining) || live;
+        let seeking = matches!(st.phase, Phase::Opening | Phase::Inviting { .. } | Phase::Joining | Phase::Knocking) || live;
         let step = 18.0;
         let off = if seeking && !still { (now * 22.0 % step as f64) as f32 } else { 0.0 };
         let mut x = x1 + off;
@@ -135,30 +136,24 @@ pub fn show(ui: &mut Ui, p: &Pal, st: &State, ready: &str, pulses: &[(f64, bool)
         (Phase::Opening, _) => "Opening a private link".into(),
         (Phase::Inviting { .. }, _) => "Waiting for your friend".into(),
         (Phase::Joining, _) => "Looking for your friend's PC".into(),
+        (Phase::Knocking, _) => "Waiting at the door".into(),
         _ => "Not connected".into(),
     };
     paint.text(pos2((x1 + x2) / 2.0, y + 11.0), Align2::CENTER_CENTER, word, reg(12.5), p.muted);
 }
 
-/// The same two PCs for the side of a session, one above the other.
-pub fn card(ui: &mut Ui, p: &Pal, st: &State, pulses: &[(f64, bool)], still: bool) {
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 138.0), Sense::hover());
+/// The same for the side of a session, with everyone below each other. Returns where each of the others is.
+pub fn card(ui: &mut Ui, p: &Pal, st: &State, pulses: &[(f64, bool)], still: bool) -> Vec<(u32, Rect)> {
+    let more = st.peers.len().saturating_sub(1) as f32;
+    let step = 48.0;
+    let high = hop(ui.ctx(), Id::unique("wire-high"), 138.0 + more * step, 0.4, still);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), high), Sense::hover());
     let now = ui.input(|i| i.time);
-    let paint = ui.painter().clone();
+    let paint = ui.painter().with_clip_rect(r.expand(12.0).intersect(ui.clip_rect()));
     let live = st.phase == Phase::Live;
-    let peer = st.peer.clone().unwrap_or_default();
-    let mine = if live { words(st).0 } else { "Session ended".into() };
-    let theirs = match (live, st.up) {
-        (true, true) => words(st).1,
-        (true, false) => "Offline".into(),
-        _ => "Session ended".into(),
-    };
     let x = r.left() + 16.0;
-    let (y1, y2) = (r.top() + 18.0, r.bottom() - 18.0);
-    for (y, dim, ink, name, sub, busy) in [
-        (y1, p.you_dim, p.you, "Your PC".to_owned(), mine, live && st.mood == Mood::Working),
-        (y2, p.friend_dim, p.friend, format!("{}'s PC", peer.name), theirs, live && st.up && peer.mood == Mood::Working),
-    ] {
+    let (y1, y2) = (r.top() + 18.0, r.top() + 120.0);
+    let line = |y: f32, dim: Color32, ink: Color32, name: &str, sub: &str, busy: bool, key: u32, ui: &mut Ui| {
         let t = Rect::from_center_size(pos2(x, y), vec2(32.0, 32.0));
         paint.rect_filled(t, 10, dim);
         if busy {
@@ -166,12 +161,30 @@ pub fn card(ui: &mut Ui, p: &Pal, st: &State, pulses: &[(f64, bool)], still: boo
         } else {
             paint.text(t.center(), Align2::CENTER_CENTER, ic::DESKTOP, reg(17.0), ink);
         }
-        let wide = r.right() - t.right() - 12.0;
-        cut(&paint, pos2(t.right() + 12.0, y - 8.0), wide, &name, med(13.5), p.text);
+        let wide = r.right() - t.right() - 12.0 - if key == u32::MAX { 0.0 } else { 30.0 };
+        cut(&paint, pos2(t.right() + 12.0, y - 8.0), wide, name, med(13.5), p.text);
         let mut c = ui.new_child(UiBuilder::new().max_rect(r));
-        swap(&mut c, Id::unique(("wire", y == y1)), &sub, 5.0, still, |ui| {
-            cut(ui.painter(), pos2(t.right() + 12.0, y + 9.0), wide, &sub, reg(12.5), p.muted);
+        swap(&mut c, Id::unique(("wire", key)), sub, 5.0, still, |ui| {
+            cut(ui.painter(), pos2(t.right() + 12.0, y + 9.0), wide, sub, reg(12.5), p.muted);
         });
+    };
+    let mine = if live { ours(st) } else { "Session ended".into() };
+    line(y1, p.you_dim, p.you, "Your PC", &mine, live && st.mood == Mood::Working, u32::MAX, ui);
+    let mut spots = vec![];
+    for (n, q) in st.peers.iter().enumerate() {
+        let y = y2 + n as f32 * step;
+        let sub = match (live, q.up && st.up) {
+            (true, true) => theirs(st, q),
+            (true, false) => "Offline".into(),
+            _ => "Session ended".into(),
+        };
+        let busy = live && q.up && q.mood == Mood::Working;
+        line(y, p.friend_dim, p.friend, &format!("{}'s PC", q.name), &sub, busy, q.id, ui);
+        spots.push((q.id, Rect::from_center_size(pos2(r.right() - 14.0, y), vec2(28.0, 28.0))));
+        if n > 0 {
+            let c = if live && q.up { p.friend.gamma_multiply(0.7) } else { p.line };
+            paint.line_segment([pos2(x, y - step + 19.0), pos2(x, y - 19.0)], Stroke::new(2.0, c));
+        }
     }
     let (a, b) = (y1 + 22.0, y2 - 22.0);
     let on = live && st.up;
@@ -198,4 +211,5 @@ pub fn card(ui: &mut Ui, p: &Pal, st: &State, pulses: &[(f64, bool)], still: boo
         None => "Connected".into(),
     };
     cut(&paint, pos2(x + 28.0, (a + b) / 2.0), r.right() - x - 28.0, &word, reg(12.0), p.faint);
+    spots
 }

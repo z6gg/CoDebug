@@ -3,8 +3,9 @@
 //! when both have it, and through an encrypted https relay when nothing direct
 //! works (common behind Egyptian carrier NAT).
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use data_encoding::BASE64URL_NOPAD;
@@ -16,11 +17,14 @@ use tokio::time::timeout;
 
 use crate::agent::Access;
 use crate::core::{Mood, Talk};
+use crate::pals::Card;
 use crate::remote::Act;
 
 const alpn: &[u8] = b"codebug/1";
-const version: u16 = 2;
+const version: u16 = 3;
 const max_frame: usize = 4 * 1024 * 1024;
+/// Everyone in a session, the host included.
+pub const most: usize = 8;
 
 #[derive(Clone, Copy)]
 pub struct Opts {
@@ -38,6 +42,20 @@ impl Default for Opts {
 pub struct Me {
     pub name: String,
     pub agent: String,
+    /// so the others can ask to be friends
+    pub card: Option<Card>,
+}
+
+/// Someone in the session, as the host sees them. The host is number 0.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Who {
+    pub id: u32,
+    pub name: String,
+    pub agent: String,
+    pub up: bool,
+    pub mood: Mood,
+    pub note: String,
+    pub card: Option<Card>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -45,6 +63,8 @@ pub enum Body {
     Agent {
         text: String,
         end: bool,
+        /// whose agents go on, everyone else's just hears it
+        to: Vec<u32>,
     },
     Human(String),
     State {
@@ -52,7 +72,16 @@ pub enum Body {
         note: String,
     },
     Bye,
-    // the rest is for one agent working on the other PC
+    /// everyone who is here, and which of them you are
+    Room {
+        you: u32,
+        all: Vec<Who>,
+    },
+    /// from someone else in the session, passed on by the host
+    From(u32, Box<Body>),
+    /// what was said before you came: who and what
+    Past(Vec<(String, String)>),
+    // the rest is for one agent working on the other PCs
     Want {
         id: u64,
         why: String,
@@ -80,32 +109,89 @@ pub enum Body {
 
 #[derive(Debug)]
 pub enum Ev {
-    Code { code: String, relay: bool },
-    Up { name: String, agent: String, task: String },
-    Msg(Body),
-    Path { label: String, ms: u32 },
-    Down,
+    Code {
+        code: String,
+        relay: bool,
+    },
+    /// someone else came with a code that was already used, the host decides
+    Knock {
+        id: u32,
+        name: String,
+        agent: String,
+    },
+    /// that is us, waiting for the host
+    Wait,
+    Up {
+        id: u32,
+        name: String,
+        agent: String,
+        task: String,
+        card: Option<Card>,
+    },
+    Msg(u32, Body),
+    Path {
+        id: u32,
+        label: String,
+        ms: u32,
+    },
+    Down(u32),
+    /// said goodbye
+    Left(u32),
     Over,
     Fail(String),
 }
 
+enum Cmd {
+    Send(Option<u32>, Body),
+    Let(u32, bool),
+}
+
 /// Dropping the Link says goodbye and closes the connection.
 pub struct Link {
-    tx: UnboundedSender<Body>,
+    tx: UnboundedSender<Cmd>,
+    pub desk: Arc<Desk>,
 }
 
 impl Link {
-    pub fn send(&self, b: Body) {
-        let _ = self.tx.send(b);
+    pub fn send(&self, to: Option<u32>, b: Body) {
+        let _ = self.tx.send(Cmd::Send(to, b));
+    }
+
+    /// The answer to a knock.
+    pub fn admit(&self, id: u32, yes: bool) {
+        let _ = self.tx.send(Cmd::Let(id, yes));
     }
 }
 
-#[derive(Serialize, Deserialize)]
+/// Where the host makes codes for one certain friend. They work once and need no yes.
+#[derive(Default)]
+pub struct Desk {
+    base: Mutex<Option<(Invite, Option<String>)>>,
+    keys: Mutex<HashSet<[u8; 16]>>,
+}
+
+impl Desk {
+    pub fn invite(&self) -> Option<String> {
+        let (base, help) = self.base.lock().unwrap().clone()?;
+        let key = fresh();
+        self.keys.lock().unwrap().insert(key);
+        Some(Invite { key, ..base }.encode(help.as_deref()))
+    }
+}
+
+fn fresh() -> [u8; 16] {
+    let mut key = [0u8; 16];
+    key.copy_from_slice(&SecretKey::generate().to_bytes()[..16]);
+    key
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 struct Invite {
     id: [u8; 32],
     key: [u8; 16],
-    relay: Option<String>,
-    addrs: Vec<SocketAddr>,
+    /// only the part that differs when it is one of the public relays
+    relay: String,
+    addrs: Vec<([u8; 4], u16)>,
 }
 
 /// What a code is for, as far as it says so itself.
@@ -114,42 +200,71 @@ pub enum Code {
     Pair,
     /// someone's agent wants to work on this PC
     Help(String),
+    /// adds a friend, it is not for a session
+    Friend,
+    /// made by an older CoDebug
+    Old,
 }
+
+const near: (&str, &str) = ("https://", ".relay.n0.iroh.link./");
 
 impl Invite {
     fn encode(&self, help: Option<&str>) -> String {
         let raw = |v: Result<Vec<u8>, _>| BASE64URL_NOPAD.encode(&v.unwrap_or_default());
         match help {
-            Some(name) => format!("cdr1-{}", raw(postcard::to_allocvec(&(self, name)))),
-            None => format!("cd1-{}", raw(postcard::to_allocvec(self))),
+            Some(name) => format!("cdr2-{}", raw(postcard::to_allocvec(&(self, name)))),
+            None => format!("cd2-{}", raw(postcard::to_allocvec(self))),
         }
     }
 
     fn parse(s: &str) -> Option<(Self, Code)> {
-        // chat apps like to add line breaks and quotes
-        let s: String = s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+        let s = bare(s);
         let raw = |s: &str| BASE64URL_NOPAD.decode(s.as_bytes()).ok();
-        if let Some(s) = s.strip_prefix("cdr1-") {
+        if let Some(s) = s.strip_prefix("cdr2-") {
             let (i, name): (Self, String) = postcard::from_bytes(&raw(s)?).ok()?;
-            return Some((i, Code::Help(name.chars().filter(|c| !c.is_control()).take(40).collect())));
+            return Some((i, Code::Help(tidy(&name))));
         }
-        Some((postcard::from_bytes(&raw(s.strip_prefix("cd1-")?)?).ok()?, Code::Pair))
+        Some((postcard::from_bytes(&raw(s.strip_prefix("cd2-")?)?).ok()?, Code::Pair))
     }
 
     fn addr(&self) -> Option<EndpointAddr> {
         let mut a = EndpointAddr::new(EndpointId::from_bytes(&self.id).ok()?);
-        if let Some(r) = self.relay.as_ref().and_then(|r| r.parse::<RelayUrl>().ok()) {
+        let relay = if self.relay.contains(':') { self.relay.clone() } else { format!("{}{}{}", near.0, self.relay, near.1) };
+        if !self.relay.is_empty()
+            && let Ok(r) = relay.parse::<RelayUrl>()
+        {
             a = a.with_relay_url(r);
         }
         for i in &self.addrs {
-            a = a.with_ip_addr(*i);
+            a = a.with_ip_addr(SocketAddr::from(*i));
         }
         Some(a)
     }
 }
 
+/// Chat apps like to add line breaks and quotes.
+pub fn bare(s: &str) -> String {
+    s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect()
+}
+
+/// A name someone else chose, fit to be shown.
+pub fn tidy(name: &str) -> String {
+    let odd =
+        |c: &char| !c.is_control() && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}');
+    let s: String = name.chars().filter(odd).take(40).collect();
+    let s = s.trim();
+    if s.is_empty() { "Someone".into() } else { s.into() }
+}
+
 pub fn read(code: &str) -> Option<Code> {
-    Invite::parse(code).map(|c| c.1)
+    let s = bare(code);
+    if s.starts_with("cd1-") || s.starts_with("cdr1-") {
+        return Some(Code::Old);
+    }
+    if crate::pals::parse(&s).is_some() {
+        return Some(Code::Friend);
+    }
+    Invite::parse(&s).map(|c| c.1)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -159,12 +274,21 @@ struct Hello {
     name: String,
     agent: String,
     seen: u64,
+    card: Option<Card>,
 }
 
 #[derive(Serialize, Deserialize)]
 enum Welcome {
-    Yes { name: String, agent: String, task: String, seen: u64 },
+    Yes {
+        name: String,
+        agent: String,
+        task: String,
+        seen: u64,
+        card: Option<Card>,
+    },
     No(String),
+    /// a person has to say yes first
+    Wait,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -208,13 +332,13 @@ impl Carry {
     }
 }
 
-async fn put<T: Serialize>(s: &mut SendStream, v: &T) -> Result<(), String> {
+pub async fn put<T: Serialize>(s: &mut SendStream, v: &T) -> Result<(), String> {
     let b = serde_json::to_vec(v).map_err(|e| e.to_string())?;
     s.write_all(&(b.len() as u32).to_be_bytes()).await.map_err(|e| e.to_string())?;
     s.write_all(&b).await.map_err(|e| e.to_string())
 }
 
-async fn get<T: DeserializeOwned>(r: &mut RecvStream) -> Result<T, String> {
+pub async fn get<T: DeserializeOwned>(r: &mut RecvStream) -> Result<T, String> {
     let mut n = [0u8; 4];
     r.read_exact(&mut n).await.map_err(|e| e.to_string())?;
     let n = u32::from_be_bytes(n) as usize;
@@ -273,7 +397,24 @@ pub async fn probe() -> Option<Duration> {
     ok.then_some(took)
 }
 
-fn path(c: &Connection) -> Option<Ev> {
+/// Every address a friend could find `ep` at, the most useful first.
+pub fn doors(ep: &Endpoint) -> Vec<([u8; 4], u16)> {
+    // iroh may skip VPN adapters, so add every one of them ourselves
+    let port = ep.bound_sockets().iter().find(|s| s.is_ipv4()).map(|s| s.port());
+    let mut v: Vec<(Ipv4Addr, u16)> = port.into_iter().flat_map(|p| ways().into_iter().map(move |(_, a)| (a, p))).collect();
+    v.extend(ep.addr().ip_addrs().filter_map(|a| match a {
+        SocketAddr::V4(a) => Some((*a.ip(), a.port())),
+        _ => None,
+    }));
+    let rank =
+        |a: &Ipv4Addr| ["Radmin VPN", "Tailscale", "Direct", "Local network"].iter().position(|l| *l == label(IpAddr::V4(*a)));
+    v.sort_by_key(|(a, p)| (rank(a), *a, *p));
+    v.dedup();
+    v.truncate(8);
+    v.into_iter().map(|(a, p)| (a.octets(), p)).collect()
+}
+
+fn path(c: &Connection, id: u32) -> Option<Ev> {
     let l = c.paths();
     let p = l.iter().find(|p| p.is_selected())?;
     let name = match p.remote_addr() {
@@ -281,7 +422,7 @@ fn path(c: &Connection) -> Option<Ev> {
         TransportAddr::Ip(a) => label(a.ip().to_canonical()),
         _ => "Direct",
     };
-    Some(Ev::Path { label: name.into(), ms: p.rtt().as_millis() as u32 })
+    Some(Ev::Path { id, label: name.into(), ms: p.rtt().as_millis() as u32 })
 }
 
 #[derive(PartialEq)]
@@ -291,6 +432,7 @@ enum Quit {
 }
 
 async fn pump(
+    id: u32,
     c: &Connection,
     s: &mut SendStream,
     mut r: RecvStream,
@@ -325,7 +467,7 @@ async fn pump(
                         c.close(0u32.into(), b"bye");
                         break Quit::Over;
                     }
-                    let _ = ev.send(Ev::Msg(b));
+                    let _ = ev.send(Ev::Msg(id, b));
                 }
                 continue;
             }
@@ -334,7 +476,7 @@ async fn pump(
                 if heard.elapsed() > Duration::from_secs(14) {
                     break Quit::Lost;
                 }
-                if let Some(p) = path(c) {
+                if let Some(p) = path(c, id) {
                     let _ = ev.send(p);
                 }
                 Frame { seq: 0, ack: carry.seen, body: None }
@@ -361,24 +503,105 @@ async fn pump(
     how
 }
 
-fn start<F>(run: impl FnOnce(UnboundedReceiver<Body>, UnboundedSender<Ev>) -> F, ev: UnboundedSender<Ev>) -> Link
+fn start<F>(f: F, ev: UnboundedSender<Ev>)
 where
     F: Future<Output = Result<(), String>> + Send + 'static,
 {
-    let (tx, out) = unbounded_channel();
-    let f = run(out, ev.clone());
     tokio::spawn(async move {
         let _ = ev.send(match f.await {
             Ok(()) => Ev::Over,
             Err(e) => Ev::Fail(e),
         });
     });
-    Link { tx }
 }
 
 /// `help` is for a code that lets our agent work on the PC of whoever joins.
 pub fn host(me: Me, task: String, help: bool, o: Opts, ev: UnboundedSender<Ev>) -> Link {
-    start(move |out, ev| serve(me, task, help, o, out, ev), ev)
+    let (tx, out) = unbounded_channel();
+    let desk = Arc::new(Desk::default());
+    start(serve(me, task, help, o, desk.clone(), out, ev.clone()), ev);
+    Link { tx, desk }
+}
+
+/// Someone who came through the door, with what they said first.
+struct Guest {
+    c: Connection,
+    s: SendStream,
+    r: RecvStream,
+    hi: Hello,
+}
+
+/// A place in the session. It stays taken while the line is down.
+struct Seat {
+    key: [u8; 16],
+    who: EndpointId,
+    out: UnboundedSender<Body>,
+    back: UnboundedSender<Guest>,
+}
+
+fn same(a: &[u8; 16], b: &[u8; 16]) -> bool {
+    a.iter().zip(b).fold(0, |n, (x, y)| n | (x ^ y)) == 0
+}
+
+async fn refuse(mut g: Guest, why: &str) {
+    let _ = put(&mut g.s, &Welcome::No(why.into())).await;
+    let _ = g.s.finish();
+    let _ = timeout(Duration::from_secs(2), g.c.closed()).await;
+}
+
+async fn greet(inc: iroh::endpoint::Incoming, tx: UnboundedSender<Guest>) {
+    let Ok(Ok(c)) = timeout(Duration::from_secs(20), inc.into_future()).await else { return };
+    let hi = timeout(Duration::from_secs(15), async {
+        let (s, mut r) = c.accept_bi().await.map_err(|e| e.to_string())?;
+        let h: Hello = get(&mut r).await?;
+        Ok::<_, String>((s, r, h))
+    });
+    if let Ok(Ok((s, r, hi))) = hi.await {
+        let _ = tx.send(Guest { c, s, r, hi });
+    }
+}
+
+/// Keeps one guest supplied, over as many connections as it takes.
+async fn seat(
+    id: u32,
+    me: Me,
+    task: String,
+    mut back: UnboundedReceiver<Guest>,
+    mut out: UnboundedReceiver<Body>,
+    ev: UnboundedSender<Ev>,
+) -> u32 {
+    let mut carry = Carry::default();
+    loop {
+        let mut g = tokio::select! {
+            g = back.recv() => match g { Some(g) => g, None => return id },
+            b = out.recv() => match b {
+                Some(b) => { carry.frame(b); continue }
+                None => return id,
+            },
+        };
+        carry.acked(g.hi.seen);
+        let yes = Welcome::Yes {
+            name: me.name.clone(),
+            agent: me.agent.clone(),
+            task: task.clone(),
+            seen: carry.seen,
+            card: me.card.clone(),
+        };
+        if put(&mut g.s, &yes).await.is_err() {
+            continue;
+        }
+        let _ =
+            ev.send(Ev::Up { id, name: tidy(&g.hi.name), agent: tidy_agent(&g.hi.agent), task: task.clone(), card: g.hi.card });
+        if pump(id, &g.c, &mut g.s, g.r, &mut carry, &mut out, &ev).await == Quit::Over {
+            return id;
+        }
+        let _ = ev.send(Ev::Down(id));
+    }
+}
+
+/// Someone without an agent has no name for it.
+fn tidy_agent(a: &str) -> String {
+    if a.is_empty() { String::new() } else { tidy(a) }
 }
 
 async fn serve(
@@ -386,79 +609,127 @@ async fn serve(
     task: String,
     help: bool,
     o: Opts,
-    mut out: UnboundedReceiver<Body>,
+    desk: Arc<Desk>,
+    mut cmds: UnboundedReceiver<Cmd>,
     ev: UnboundedSender<Ev>,
 ) -> Result<(), String> {
     let ep = bind(o).await?;
     let relay = o.relay && timeout(Duration::from_secs(12), ep.online()).await.is_ok();
-    let here = ep.addr();
-    let mut addrs: Vec<SocketAddr> = vec![];
-    if o.direct {
-        // iroh may skip VPN adapters, so add every one of them ourselves
-        let port = ep.bound_sockets().iter().find(|s| s.is_ipv4()).map(|s| s.port());
-        addrs.extend(port.into_iter().flat_map(|p| ways().into_iter().map(move |(_, a)| SocketAddr::from((a, p)))));
-        addrs.extend(here.ip_addrs().filter(|a| a.is_ipv4()));
-        addrs.sort();
-        addrs.dedup();
-        addrs.truncate(12);
-    }
-    let mut key = [0u8; 16];
-    key.copy_from_slice(&SecretKey::generate().to_bytes()[..16]);
-    let invite = Invite { id: *ep.id().as_bytes(), key, relay: here.relay_urls().next().map(|r| r.to_string()), addrs };
-    let _ = ev.send(Ev::Code { code: invite.encode(help.then_some(me.name.as_str())), relay });
+    let key = fresh();
+    let url = ep.addr().relay_urls().next().map(|r| r.to_string()).unwrap_or_default();
+    let short = url.strip_prefix(near.0).and_then(|u| u.strip_suffix(near.1)).map(str::to_owned);
+    let addrs = if o.direct { doors(&ep) } else { vec![] };
+    let invite = Invite { id: *ep.id().as_bytes(), key, relay: short.unwrap_or(url), addrs };
+    let help = help.then(|| me.name.clone());
+    let code = invite.encode(help.as_deref());
+    *desk.base.lock().unwrap() = Some((invite, help));
+    let _ = ev.send(Ev::Code { code, relay });
 
-    let mut guest: Option<EndpointId> = None;
-    let mut carry = Carry::default();
+    let (gtx, mut guests) = unbounded_channel::<Guest>();
+    let mut seats: HashMap<u32, Seat> = HashMap::new();
+    let mut knocks: HashMap<u32, Guest> = HashMap::new();
+    let mut work = tokio::task::JoinSet::new();
+    let (mut last, mut used) = (0u32, false);
     loop {
-        let inc = tokio::select! {
-            i = ep.accept() => match i { Some(i) => i, None => return Err("The network socket closed".into()) },
-            b = out.recv() => match b {
-                Some(b) => { carry.frame(b); continue }
-                None => { ep.close().await; return Ok(()) }
+        // who gets a seat now, with a number
+        let (id, g) = tokio::select! {
+            i = ep.accept() => match i {
+                Some(i) => { tokio::spawn(greet(i, gtx.clone())); continue }
+                None => return Err("The network socket closed".into()),
             },
+            Some(Ok(id)) = work.join_next() => {
+                seats.remove(&id);
+                let _ = ev.send(Ev::Left(id));
+                continue;
+            }
+            c = cmds.recv() => match c {
+                Some(Cmd::Send(to, b)) => {
+                    for (id, s) in &seats {
+                        if to.is_none_or(|t| t == *id) {
+                            let _ = s.out.send(b.clone());
+                        }
+                    }
+                    continue;
+                }
+                Some(Cmd::Let(id, yes)) => match knocks.remove(&id) {
+                    Some(g) if yes => (id, g),
+                    Some(g) => { tokio::spawn(refuse(g, "They did not let you in.")); continue }
+                    None => continue,
+                },
+                None => {
+                    for (_, g) in knocks.drain() {
+                        tokio::spawn(refuse(g, "The session is over."));
+                    }
+                    // without these every seat says goodbye by itself
+                    seats.clear();
+                    let _ = timeout(Duration::from_secs(3), async { while work.join_next().await.is_some() {} }).await;
+                    ep.close().await;
+                    return Ok(());
+                }
+            },
+            Some(g) = guests.recv() => {
+                let who = g.c.remote_id();
+                if let Some(s) = seats.values().find(|s| s.who == who && same(&s.key, &g.hi.key)) {
+                    let _ = s.back.send(g);
+                    continue;
+                }
+                let friend = desk.keys.lock().unwrap().iter().any(|k| same(k, &g.hi.key));
+                let no = if g.hi.v != version {
+                    Some("You and your friend have different versions of CoDebug. Update both.")
+                } else if !friend && !same(&key, &g.hi.key) {
+                    Some("That invite code is not valid any more. Ask for a new one.")
+                } else if seats.len() + 1 >= most {
+                    Some("This session is full.")
+                } else {
+                    None
+                };
+                if let Some(why) = no {
+                    tokio::spawn(refuse(g, why));
+                    continue;
+                }
+                knocks.retain(|_, k| k.c.remote_id() != who && k.c.close_reason().is_none());
+                last += 1;
+                if friend {
+                    desk.keys.lock().unwrap().remove(&g.hi.key);
+                } else if used {
+                    if knocks.len() >= most {
+                        tokio::spawn(refuse(g, "Too many people are waiting to join."));
+                        continue;
+                    }
+                    let mut g = g;
+                    if put(&mut g.s, &Welcome::Wait).await.is_ok() {
+                        let _ = ev.send(Ev::Knock { id: last, name: tidy(&g.hi.name), agent: tidy_agent(&g.hi.agent) });
+                        knocks.insert(last, g);
+                    }
+                    continue;
+                }
+                used |= !friend;
+                (last, g)
+            }
         };
-        let Ok(Ok(c)) = timeout(Duration::from_secs(20), inc.into_future()).await else { continue };
-        let hi = timeout(Duration::from_secs(15), async {
-            let (s, mut r) = c.accept_bi().await.map_err(|e| e.to_string())?;
-            let h: Hello = get(&mut r).await?;
-            Ok::<_, String>((s, r, h))
-        });
-        let Ok(Ok((mut s, r, h))) = hi.await else { continue };
-        let same = h.key.iter().zip(&key).fold(0, |a, (x, y)| a | (x ^ y)) == 0;
-        let no = if !same {
-            Some("That invite code is not valid any more. Ask for a new one.")
-        } else if h.v != version {
-            Some("You and your friend have different versions of CoDebug. Update both.")
-        } else if guest.is_some_and(|g| g != c.remote_id()) {
-            Some("Someone already joined with this code. Ask for a new one.")
-        } else {
-            None
-        };
-        if let Some(why) = no {
-            let _ = put(&mut s, &Welcome::No(why.into())).await;
-            let _ = s.finish();
-            let _ = timeout(Duration::from_secs(2), c.closed()).await;
-            continue;
-        }
-        guest = Some(c.remote_id());
-        carry.acked(h.seen);
-        let yes = Welcome::Yes { name: me.name.clone(), agent: me.agent.clone(), task: task.clone(), seen: carry.seen };
-        if put(&mut s, &yes).await.is_err() {
-            continue;
-        }
-        let _ = ev.send(Ev::Up { name: h.name, agent: h.agent, task: task.clone() });
-        if pump(&c, &mut s, r, &mut carry, &mut out, &ev).await == Quit::Over {
-            ep.close().await;
-            return Ok(());
-        }
-        let _ = ev.send(Ev::Down);
+        let (out, orx) = unbounded_channel();
+        let (back, brx) = unbounded_channel();
+        seats.insert(id, Seat { key: g.hi.key, who: g.c.remote_id(), out, back: back.clone() });
+        let _ = back.send(g);
+        work.spawn(seat(id, me.clone(), task.clone(), brx, orx, ev.clone()));
     }
 }
 
 pub fn join(me: Me, code: &str, o: Opts, ev: UnboundedSender<Ev>) -> Option<Link> {
     let (i, _) = Invite::parse(code)?;
     let a = i.addr()?;
-    Some(start(move |out, ev| visit(me, i.key, a, o, out, ev), ev))
+    let (tx, mut cmds) = unbounded_channel();
+    // a guest only ever talks to the host
+    let (say, out) = unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(c) = cmds.recv().await {
+            if let Cmd::Send(_, b) = c {
+                let _ = say.send(b);
+            }
+        }
+    });
+    start(visit(me, i.key, a, o, out, ev.clone()), ev);
+    Some(Link { tx, desk: Default::default() })
 }
 
 async fn visit(
@@ -473,14 +744,26 @@ async fn visit(
     let mut carry = Carry::default();
     let (mut ever, mut tries) = (false, 0u32);
     loop {
-        let hello = Hello { v: version, key, name: me.name.clone(), agent: me.agent.clone(), seen: carry.seen };
-        let dial = timeout(Duration::from_secs(25), async {
-            let c = ep.connect(to.clone(), alpn).await.map_err(|e| e.to_string())?;
-            let (mut s, mut r) = c.open_bi().await.map_err(|e| e.to_string())?;
-            put(&mut s, &hello).await?;
-            let w: Welcome = get(&mut r).await?;
+        let hello =
+            Hello { v: version, key, name: me.name.clone(), agent: me.agent.clone(), seen: carry.seen, card: me.card.clone() };
+        let dial = async {
+            let first = timeout(Duration::from_secs(25), async {
+                let c = ep.connect(to.clone(), alpn).await.map_err(|e| e.to_string())?;
+                let (mut s, mut r) = c.open_bi().await.map_err(|e| e.to_string())?;
+                put(&mut s, &hello).await?;
+                let w: Welcome = get(&mut r).await?;
+                Ok::<_, String>((c, s, r, w))
+            });
+            let (c, s, mut r, mut w) = first.await.map_err(|e| e.to_string())??;
+            if matches!(w, Welcome::Wait) {
+                let _ = ev.send(Ev::Wait);
+                w = match timeout(Duration::from_secs(600), get(&mut r)).await {
+                    Ok(w) => w?,
+                    Err(_) => Welcome::No("Nobody answered. Ask them to let you in and try again.".into()),
+                };
+            }
             Ok::<_, String>((c, s, r, w))
-        });
+        };
         tokio::pin!(dial);
         let got = loop {
             tokio::select! {
@@ -492,17 +775,17 @@ async fn visit(
             }
         };
         match got {
-            Ok(Ok((c, mut s, r, Welcome::Yes { name, agent, task, seen }))) => {
+            Ok((c, mut s, r, Welcome::Yes { name, agent, task, seen, card })) => {
                 (ever, tries) = (true, 0);
                 carry.acked(seen);
-                let _ = ev.send(Ev::Up { name, agent, task });
-                if pump(&c, &mut s, r, &mut carry, &mut out, &ev).await == Quit::Over {
+                let _ = ev.send(Ev::Up { id: 0, name: tidy(&name), agent: tidy_agent(&agent), task, card });
+                if pump(0, &c, &mut s, r, &mut carry, &mut out, &ev).await == Quit::Over {
                     ep.close().await;
                     return Ok(());
                 }
-                let _ = ev.send(Ev::Down);
+                let _ = ev.send(Ev::Down(0));
             }
-            Ok(Ok((c, _, _, Welcome::No(why)))) => {
+            Ok((c, _, _, Welcome::No(why))) => {
                 c.close(0u32.into(), b"no");
                 ep.close().await;
                 return Err(why);
@@ -526,17 +809,20 @@ mod tests {
         let i = Invite {
             id: *SecretKey::generate().public().as_bytes(),
             key: [7; 16],
-            relay: Some("https://euc1-1.relay.n0.iroh.link./".into()),
-            addrs: vec!["26.1.2.3:4000".parse().unwrap()],
+            relay: "euc1-1".into(),
+            addrs: vec![([26, 1, 2, 3], 4000)],
         };
         for (help, kind) in [(None, Code::Pair), (Some("Omar"), Code::Help("Omar".into()))] {
             let c = i.encode(help);
             let messy = format!("\"{}\n{}\" ", &c[..40], &c[40..]);
             let (back, what) = Invite::parse(&messy).unwrap();
             assert_eq!((back.id, back.key, back.addrs.len(), what), (i.id, i.key, 1, kind));
-            assert!(back.addr().is_some());
+            let a = back.addr().unwrap();
+            assert_eq!(a.relay_urls().next().unwrap().to_string(), "https://euc1-1.relay.n0.iroh.link./");
         }
-        assert!(["hello", "cd1-abc", "cdr1-abc"].iter().all(|c| read(c).is_none()));
+        assert!(i.encode(None).len() < 100);
+        assert!(["hello", "cd2-abc", "cdr2-abc"].iter().all(|c| read(c).is_none()));
+        assert_eq!(read("cd1-abc"), Some(Code::Old));
     }
 
     #[test]

@@ -4,6 +4,7 @@ pub mod agent;
 pub mod core;
 pub mod net;
 pub mod notify;
+pub mod pals;
 pub mod proc;
 pub mod remote;
 pub mod snap;

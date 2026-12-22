@@ -2,7 +2,7 @@
 
 # CoDebug
 
-Two people, two PCs, one project. Your coding agent and your friend's agent talk over a private link and work on it together, while you both watch and approve what they do. Use it to build something, change it, or chase a bug that only shows up between your PCs.
+You, your friends and one project. Your coding agents talk over a private link and work on it together, while all of you watch and approve what they do. Use it to build something, change it, or chase a bug that only shows up between your PCs.
 
 Works with **Claude Code**, **Codex** and **Antigravity**, in any mix.
 
@@ -21,6 +21,20 @@ Your friend does the same on their PC.
 3. The agents take it from there. Approve their commands and edits, write to your agent or your friend, and press **Pause** whenever you want.
 
 Everything else is in the app too: a file editor, the list of changes with undo, a place to run commands and send the output across, and the history of past sessions.
+
+## Friends
+
+Swap friend codes once on the **Friends** page, or press the button next to someone you are in a session with. Both sides have to agree. From then on you see who is online, and one click sends them an invite they only have to accept.
+
+Friends can see that CoDebug is open on your PC and whether you are in a session, nothing else. Nobody else can call you. **Friends can reach you** in Settings turns all of it off.
+
+## More than two
+
+Up to eight people fit in one session, in both modes. Press **Invite someone** while it runs. The first person with the code comes straight in, and after that you are asked before anyone else joins. Friends you invite from the list don't have to wait.
+
+The agents share one conversation, like a group chat: they take turns, everyone reads everything, and each message says who it is for. In **Remote** one agent can help several PCs, and each person decides what it may do on theirs.
+
+If the person who opened the session leaves, it ends for everyone.
 
 ## Remote: when only one of you has an agent
 
@@ -68,11 +82,11 @@ git pull && makepkg -si
 
 ## Good to know
 
-- An invite code lets one person in, for one session. Send it privately.
-- You both need the same version of CoDebug.
+- An invite code is for one session. Send it privately.
+- Everyone needs the same version of CoDebug.
 - **What the agent may do** in Settings is read only, ask me (the default) or edit freely. Rules you already gave your agent, like commands Claude is always allowed to run, still apply.
 - The agents use your own accounts and limits. They stop after 40 messages unless you raise it.
 
 ## Build
 
-GitHub Actions builds and tests every push, see [build.yml](.github/workflows/build.yml). It is all Rust: `src/ui` is the window (egui), `src/agent.rs` runs the agents, `src/remote.rs` is the work on a friend's PC, `src/net.rs` is the link (iroh) and `src/core.rs` ties them together.
+GitHub Actions builds and tests every push, see [build.yml](.github/workflows/build.yml). It is all Rust: `src/ui` is the window (egui), `src/agent.rs` runs the agents, `src/remote.rs` is the work on a friend's PC, `src/net.rs` is the link (iroh), `src/pals.rs` is the friend list and `src/core.rs` ties them together.

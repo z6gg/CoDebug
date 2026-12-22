@@ -507,6 +507,9 @@ fn deed(ui: &mut Ui, p: &Pal, i: &Item, still: bool) {
 /// Our agent writes straight on the page. What comes from the other PC arrives as a card.
 fn agent(ui: &mut Ui, p: &Pal, i: &Item) {
     let (dim, ink, side) = if i.mine { (p.you_dim, p.you, "Your PC") } else { (p.friend_dim, p.friend, "Friend's PC") };
+    // with several in one conversation it says who it is for
+    let group = !i.why.is_empty();
+    let side = if group { i.why.as_str() } else { side };
     let mut f = Frame::new().inner_margin(egui::Margin::symmetric(0, 4));
     if !i.mine {
         f = f.fill(p.panel).stroke(Stroke::new(1.0, p.line)).corner_radius(14).inner_margin(egui::Margin::symmetric(16, 14));
@@ -515,8 +518,12 @@ fn agent(ui: &mut Ui, p: &Pal, i: &Item) {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
-            ui.painter().rect_filled(r, 7, dim);
-            ui.painter().text(r.center(), Align2::CENTER_CENTER, ic::CODE_SIMPLE, reg(14.0), ink);
+            if group && !i.mine {
+                super::friends::face(ui.painter(), r.center(), 11.0, &i.id, &i.id, 1.0);
+            } else {
+                ui.painter().rect_filled(r, 7, dim);
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, ic::CODE_SIMPLE, reg(14.0), ink);
+            }
             ui.label(RichText::new(&i.name).font(med(13.5)).color(p.text));
             ui.label(RichText::new(side).font(reg(12.5)).color(p.faint));
         });

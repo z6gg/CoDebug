@@ -80,6 +80,7 @@ impl App {
         row(ui, p, "Your name", "What your friend sees", |ui| {
             field(ui, p, "name", &mut self.cfg.name, "Your name", 220.0);
         });
+        flip(ui, p, "Friends can reach you", "They see when CoDebug is open here and can send you invites", &mut self.cfg.reach);
         let at = self.cfg.access as usize;
         let hint = super::home::access[at].2;
         row(ui, p, "What the agent may do", hint, |ui| {
