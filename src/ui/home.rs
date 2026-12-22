@@ -60,7 +60,7 @@ impl App {
     }
 
     /// The suggestion in the empty box, fading over to the next one every few seconds.
-    pub fn idea(&self, ui: &Ui, p: &Pal, at: egui::Pos2, ideas: &[&str]) {
+    pub fn idea(&self, ui: &Ui, p: &Pal, at: egui::Pos2, list: &[&str]) {
         let every = 6.0;
         let t = if self.cfg.still { 1.0 } else { (ui.input(|i| i.time) - self.tab_at) as f32 };
         let (n, t) = ((t / every) as usize, t % every);
@@ -71,7 +71,7 @@ impl App {
         }
         let y = 7.0 * (1.0 - come) - 7.0 * go;
         let ink = p.faint.gamma_multiply(come * (1.0 - go));
-        ui.painter().text(at + vec2(0.0, y), egui::Align2::LEFT_TOP, ideas[n % ideas.len()], reg(14.0), ink);
+        ui.painter().text(at + vec2(0.0, y), egui::Align2::LEFT_TOP, list[n % list.len()], reg(14.0), ink);
     }
 
     /// Why the last try did not work.

@@ -560,11 +560,11 @@ impl Engine {
                 self.wonder(&n, &act, why, act.warn(&dir));
                 self.wait.insert(n, Wait::Act(id, act));
             }
-            _ => self.run(id, act),
+            _ => self.start(id, act),
         }
     }
 
-    fn run(&mut self, id: u64, act: Act) {
+    fn start(&mut self, id: u64, act: Act) {
         if let Some(h) = &mut self.hands {
             h.start(id, act);
         }
@@ -603,7 +603,7 @@ impl Engine {
             (Wait::Act(id, _), Reply::Deny) => {
                 self.got(id, false, "The person at that PC said no to this. Do not try it another way.".into())
             }
-            (Wait::Act(id, act), _) => self.run(id, act),
+            (Wait::Act(id, act), _) => self.start(id, act),
             (Wait::Say(_), Reply::Deny) => self.send(Body::Note("Your message was not passed on to the agent".into())),
             (Wait::Say(t), _) => self.pass(t),
         }
