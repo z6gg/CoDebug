@@ -9,6 +9,7 @@ use egui_phosphor::regular as ic;
 use super::App;
 use super::home::{access, status_word};
 use super::intro::{lower, soft};
+use super::motion::{flow, hop, land};
 use super::parts::{Look, btn, ease, field, mix, say, switch};
 use super::theme::{Pal, bold, day, med, mono, night, reg};
 use crate::agent::{Access, kinds};
@@ -70,10 +71,10 @@ fn show(ui: &mut Ui, p: &Pal, c: Card, draw: impl FnOnce(&Painter, Rect)) -> boo
     if c.on.is_some() {
         res.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, c.name));
     }
-    let t = ui.ctx().animate_bool_with_time(res.id, on, 0.2);
-    let hot = ui.ctx().animate_bool_with_time(res.id.with("hot"), c.on.is_some() && (res.hovered() || res.has_focus()), 0.14);
+    let t = hop(ui.ctx(), res.id, on as u8 as f32, 0.28, 0.6, p.still);
+    let hot = flow(ui, res.id.with("hot"), c.on.is_some() && (res.hovered() || res.has_focus()), 0.2);
     let k = ease(c.age / 0.5);
-    let r = r.translate(vec2(0.0, (1.0 - k) * 30.0 - hot * 3.0));
+    let r = r.translate(vec2(0.0, (1.0 - land(c.age / 0.6)) * 30.0 - hot * 3.0));
     let mut paint = ui.painter().clone();
     paint.multiply_opacity(k);
     paint.rect(r, 18, mix(p.panel, p.raised, hot * 0.4), Stroke::new(1.0 + t, mix(p.line, p.main, t)), StrokeKind::Inside);
@@ -288,7 +289,7 @@ impl App {
         };
         let wide = (r.width() - 64.0).min(820.0);
         let k = ease(age / 0.45);
-        let left = r.center().x - wide / 2.0 + (1.0 - k) * 60.0 * dir;
+        let left = r.center().x - wide / 2.0 + (1.0 - land(age / 0.6)) * 60.0 * dir;
         let at = Rect::from_min_max(pos2(left, top), pos2(left + wide, r.bottom() - 74.0));
         // a frozen moment that shows the point, when motion is off
         let t = if self.cfg.still { 1.9 } else { now as f32 };
@@ -360,7 +361,7 @@ impl App {
         }
         let mut x = r.center().x - 42.0;
         for i in 1..=last {
-            let on = foot.ctx().animate_bool_with_time(egui::Id::unique(("setup-dot", i)), i == step, 0.25);
+            let on = hop(foot.ctx(), egui::Id::unique(("setup-dot", i)), (i == step) as u8 as f32, 0.32, 0.65, p.still);
             let w = 7.0 + 15.0 * on;
             let c = mix(if i < step { p.muted } else { p.faint.gamma_multiply(0.6) }, p.main, on);
             foot.painter().rect_filled(Rect::from_min_size(pos2(x, r.center().y - 3.5), vec2(w, 7.0)), 4, c);

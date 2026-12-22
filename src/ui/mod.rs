@@ -5,6 +5,7 @@ mod glow;
 mod history;
 mod home;
 mod intro;
+mod motion;
 mod parts;
 mod run;
 mod session;
@@ -518,9 +519,10 @@ impl App {
             if age > 2.6 {
                 self.toast = None;
             } else {
-                let t = ease(age / 0.2) * (1.0 - ease((age - 2.3) / 0.3));
+                let go = 1.0 - ease((age - 2.3) / 0.3);
+                let (t, y) = (ease(age / 0.2) * go, motion::land(age / 0.4) * go);
                 egui::Area::new(egui::Id::unique("toast"))
-                    .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -30.0 + 14.0 * (1.0 - t)))
+                    .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -30.0 + 18.0 * (1.0 - y)))
                     .interactable(false)
                     .show(ctx, |ui| {
                         ui.set_opacity(t);
@@ -556,14 +558,14 @@ impl eframe::App for App {
             self.popups(&ctx, &p, now);
             return shell::edges(&ctx, &p);
         }
-        let open = ease(ctx.animate_bool_with_time(egui::Id::unique("side-open"), self.cfg.side, if still { 0.0 } else { 0.2 }));
+        let open = motion::hop(&ctx, egui::Id::unique("side-open"), self.cfg.side as u8 as f32, 0.3, 0.85, still);
         // after the intro the sidebar slides in and the page rises
         let entered = self.entered();
         let leave = soft(self.bye.unwrap_or(0.0) / 0.45);
-        let open = open * glide(span(entered, 0.05, 0.6)) * (1.0 - leave);
+        let open = open * soft(span(entered, 0.05, 0.6)) * (1.0 - leave);
         ui.painter().rect_filled(ui.max_rect(), 0, p.shell);
         let bare = |p: Panel| p.resizable(false).show_separator_line(false).frame(Frame::NONE);
-        bare(Panel::top("title").exact_size(shell::tall)).show(ui, |ui| self.title_bar(ui, &p, open));
+        bare(Panel::top("title").exact_size(shell::tall)).show(ui, |ui| self.title_bar(ui, &p, open.clamp(0.0, 1.0)));
         if open > 0.0 {
             bare(Panel::left("side").exact_size(shell::side * open)).show(ui, |ui| {
                 // slides out as one piece instead of being squeezed

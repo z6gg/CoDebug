@@ -8,6 +8,7 @@ use eframe::egui::{
     vec2,
 };
 
+use super::motion::{Glider, bump, leap};
 use super::parts::mix;
 use super::theme::{Pal, bold, hex};
 use super::{App, shell};
@@ -32,8 +33,8 @@ pub struct Intro {
     pub dir: f32,
     pub out: Option<f32>,
     // where the logo is, how big, and how present the name and the colours are
-    y: f32,
-    size: f32,
+    y: Glider,
+    size: Glider,
     word: f32,
     glow: f32,
 }
@@ -48,8 +49,8 @@ impl Intro {
             step_t: 0.0,
             dir: 1.0,
             out: None,
-            y: f32::NAN,
-            size: 148.0,
+            y: Glider::new(f32::NAN),
+            size: Glider::new(f32::NAN),
             word: 1.0,
             glow: 1.0,
         }
@@ -69,20 +70,18 @@ impl Intro {
         self.out.get_or_insert(0.0);
     }
 
-    fn place(&mut self, r: Rect, dt: f32) {
+    fn place(&mut self, r: Rect, dt: f32, still: bool) {
         let (y, size, word, glow) = match self.step {
             0 if !self.full || self.t < told => (r.center().y - 34.0, 148.0, 1.0, 1.0),
             0 => (r.center().y - 138.0, 124.0, 1.0, 1.0),
             5 => (r.top() + 104.0 + lower(r) * 0.7, 76.0, 0.0, 0.85),
             _ => (r.top() + 74.0 + lower(r) - 6.0, 52.0, 0.0, 0.5),
         };
-        if self.y.is_nan() {
-            (self.y, self.size) = (y, size);
-        }
+        self.y.go(y, dt, still);
+        self.size.go(size, dt, still);
+        let dt = if still { 9.0 } else { dt };
         let near = |speed: f32| 1.0 - (-dt * speed).exp();
-        for (v, to) in [(&mut self.y, y), (&mut self.size, size), (&mut self.word, word)] {
-            *v += (to - *v) * near(6.5);
-        }
+        self.word += (word - self.word) * near(6.5);
         self.glow += (glow - self.glow) * near(1.4);
     }
 }
@@ -314,14 +313,16 @@ impl App {
         }
         ui.ctx().request_repaint();
         let r = ui.max_rect();
-        i.place(r, if still { 9.0 } else { dt });
+        i.place(r, dt, still);
         let (t, full, seen) = (i.t, i.full, 1.0 - i.out.unwrap_or(0.0) / fade);
-        let at = pos2(r.center().x, i.y);
+        let at = pos2(r.center().x, i.y.at);
+        // the two tiles land with a little give
+        let size = i.size.at * (1.0 + 0.02 * bump(span(t, 1.0, 1.55)));
         let paint = ui.painter().clone();
         paint.rect_filled(r, 0, p.bg);
         lights(&paint, r, p, if still { 3.0 } else { i.clock }, if still { 1.0 } else { span(i.clock, 0.0, 2.2) }, i.glow);
-        self.logo.join(&paint, at, i.size, span(t, 0.25, met));
-        word(&paint, at + vec2(0.0, i.size / 2.0 + 44.0), p, t - met + 0.25, i.word * seen.max(1.0 - i.step as f32));
+        self.logo.join(&paint, at, size, span(t, 0.25, met));
+        word(&paint, at + vec2(0.0, i.size.at / 2.0 + 44.0), p, t - met + 0.25, i.word * seen.max(1.0 - i.step as f32));
 
         let bar = Rect::from_min_size(r.min, vec2(r.width(), shell::tall));
         shell::window_bar(ui, p, bar);
@@ -365,9 +366,11 @@ impl App {
 
         let go = span(t, 0.0, 0.7);
         let (from, to) = (shell::mark_at(r), r.center());
-        let (x, y) = (glide(go), soft(go));
+        let (x, y) = (leap(1.0 - (1.0 - go).powf(1.4)), leap(go));
         let at = pos2(from.x + (to.x - from.x) * x, from.y + (to.y - from.y) * y);
-        let size = shell::logo + (104.0 - shell::logo) * soft(go);
+        let size = shell::logo + (104.0 - shell::logo) * y;
+        // draws itself together for a moment before the tiles part
+        let size = size * (1.0 - 0.035 * bump(span(t, 0.7, 1.0)));
         if part > 0.0 {
             let far = Vec2::splat(0.45 * size * part * part);
             self.logo.tiles(&paint, at, size, far, 1.0 - soft(part), 1.0 - span(part, 0.0, 0.15));
@@ -392,10 +395,11 @@ impl App {
         lights(&paint, r, p, i.clock, span(i.clock, 0.0, 2.2), i.glow * (1.0 - soft(k)));
 
         // across and up at different speeds, which bends the way there
-        let (from, to) = (pos2(r.center().x, i.y), shell::mark_at(r));
-        let (x, y) = (soft(span(k, 0.0, 0.7)), glide(span(k, 0.0, 0.7)));
+        let (from, to) = (pos2(r.center().x, i.y.at), shell::mark_at(r));
+        let go = span(k, 0.0, 0.7);
+        let (x, y) = (leap(go), leap(1.0 - (1.0 - go).powf(1.4)));
         let at = pos2(from.x + (to.x - from.x) * x, from.y + (to.y - from.y) * y);
-        self.logo.draw(&paint, at, i.size + (shell::logo - i.size) * x, 1.0);
-        word(&paint, from + vec2(0.0, i.size / 2.0 + 44.0), p, 9.0, i.word * (1.0 - soft(span(k, 0.0, 0.22))));
+        self.logo.draw(&paint, at, i.size.at + (shell::logo - i.size.at) * x, 1.0);
+        word(&paint, from + vec2(0.0, i.size.at / 2.0 + 44.0), p, 9.0, i.word * (1.0 - soft(span(k, 0.0, 0.22))));
     }
 }

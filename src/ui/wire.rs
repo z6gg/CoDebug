@@ -3,7 +3,8 @@
 use eframe::egui::{Align2, Color32, Rect, Sense, Stroke, Ui, pos2, vec2};
 use egui_phosphor::regular as ic;
 
-use super::parts::{cut, ease, mix, spinner};
+use super::motion::leap;
+use super::parts::{cut, mix, spinner};
 use super::theme::{Pal, bold, med, reg};
 use crate::core::{Mood, Phase, State};
 
@@ -74,7 +75,7 @@ pub fn show(ui: &mut Ui, p: &Pal, st: &State, ready: &str, pulses: &[(f64, bool)
             paint.line_segment([pos2(at(i), line), pos2(at(i + 1), line)], Stroke::new(2.0, c.gamma_multiply(0.75)));
         }
         for (t, me) in pulses.iter() {
-            let k = ease(((now - t) / flight) as f32);
+            let k = leap(((now - t) / flight) as f32);
             let k = if *me { k } else { 1.0 - k };
             let c = if *me { p.you } else { p.friend };
             let at = pos2(x1 + (x2 - x1) * k, line);
@@ -155,7 +156,7 @@ pub fn card(ui: &mut Ui, p: &Pal, st: &State, pulses: &[(f64, bool)], still: boo
         }
     }
     for (t, me) in pulses.iter().filter(|_| on) {
-        let k = ease(((now - t) / flight) as f32);
+        let k = leap(((now - t) / flight) as f32);
         let k = if *me { k } else { 1.0 - k };
         let c = if *me { p.you } else { p.friend };
         let at = pos2(x, a + (b - a) * k);

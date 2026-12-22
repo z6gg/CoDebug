@@ -8,6 +8,7 @@ use eframe::egui::{
 use egui_phosphor::regular as ic;
 
 use super::glow::Glow;
+use super::motion::{flow, hop, stretch};
 use super::text;
 use super::theme::{Pal, bold, med, mono, reg};
 use crate::core::{Item, Sort};
@@ -18,12 +19,6 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 
 pub fn ease(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
-}
-
-/// Follows `on` in `secs`, with a soft start and a soft stop.
-pub fn flow(ui: &Ui, id: egui::Id, on: bool, secs: f32) -> f32 {
-    let t = ui.ctx().animate_bool_with_time(id, on, secs);
-    t * t * (3.0 - 2.0 * t)
 }
 
 /// How far the menu of a button is open.
@@ -153,9 +148,8 @@ pub fn seg(ui: &mut Ui, p: &Pal, id: &str, names: &[&str], at: usize) -> Option<
         x += w;
     }
     let to = spots[at.min(spots.len() - 1)];
-    let l = ui.ctx().animate_value_with_time(id.with("l"), to.left() - r.left(), 0.2);
-    let w = ui.ctx().animate_value_with_time(id.with("w"), to.width(), 0.2);
-    ui.painter().rect_filled(Rect::from_min_size(pos2(r.left() + l, to.top()), vec2(w, 30.0)), 7, p.raised);
+    let (a, b) = stretch(ui.ctx(), id, to.left() - r.left(), to.right() - r.left(), p.still);
+    ui.painter().rect_filled(Rect::from_x_y_ranges(r.left() + a..=r.left() + b, to.y_range()), 7, p.raised);
     let mut hit = None;
     for (i, (spot, g)) in spots.iter().zip(words).enumerate() {
         let res = ui.interact(*spot, id.with(i), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
@@ -178,7 +172,7 @@ pub fn switch(ui: &mut Ui, p: &Pal, name: &str, on: &mut bool) -> bool {
         *on = !*on;
     }
     res.widget_info(|| WidgetInfo::selected(Role::Switch, true, *on, name));
-    let t = flow(ui, res.id, *on, 0.22);
+    let t = hop(ui.ctx(), res.id, *on as u8 as f32, 0.26, 0.65, p.still);
     let push = flow(ui, res.id.with("down"), res.is_pointer_button_down_on(), 0.12);
     ui.painter().rect_filled(r, 12, mix(p.line, p.main, t));
     if res.has_focus() {
@@ -230,7 +224,7 @@ pub fn icon_btn(ui: &mut Ui, p: &Pal, icon: &str, name: &str) -> Response {
 pub fn round(ui: &mut Ui, p: &Pal, icon: &str, name: &str, on: bool) -> Response {
     let (r, res) = ui.allocate_exact_size(vec2(34.0, 34.0), if on { Sense::click() } else { Sense::hover() });
     res.widget_info(|| WidgetInfo::labeled(Role::Button, on, name));
-    let t = ui.ctx().animate_bool_with_time(res.id.with("on"), on, 0.2);
+    let t = hop(ui.ctx(), res.id.with("on"), on as u8 as f32, 0.26, 0.6, p.still);
     let hot = flow(ui, res.id, on && res.hovered(), 0.18);
     let down = flow(ui, res.id.with("down"), res.is_pointer_button_down_on(), 0.1);
     let fill = mix(p.raised, mix(p.main, p.bg, hot * 0.14), t);

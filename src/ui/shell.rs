@@ -6,7 +6,8 @@ use eframe::egui::{
 };
 use egui_phosphor::regular as ic;
 
-use super::parts::{Look, btn, cut, flow, icon_btn, mix, nav, nav_row, say};
+use super::motion::{flow, stretch};
+use super::parts::{Look, btn, cut, icon_btn, mix, nav, nav_row, say};
 use super::theme::{Pal, med, reg};
 use super::{App, Relay, Tab, history, intro};
 use crate::core::{Do, Phase};
@@ -247,9 +248,8 @@ impl App {
             let top = ui.max_rect().top();
             let to = open.map_or_else(|| ui.data(|d| d.get_temp(id)).unwrap_or(0.0), |o| o.top() - top);
             ui.data_mut(|d| d.insert_temp(id, to));
-            let secs = if p.still || seen < 0.05 { 0.0 } else { 0.2 };
-            let y = top + ui.ctx().animate_value_with_time(id.with("y"), to, secs);
-            let mark = Rect::from_min_size(pos2(r.left(), y), r.size());
+            let (a, b) = stretch(ui.ctx(), id, to, to + r.height(), p.still || seen < 0.05);
+            let mark = Rect::from_x_y_ranges(r.x_range(), top + a..=top + b);
             ui.painter().set(under, egui::epaint::RectShape::filled(mark, 9, p.raised.gamma_multiply(seen)));
             ui.add_space(18.0);
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
