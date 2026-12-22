@@ -1,10 +1,11 @@
 //! Draws every screen to shots/*.png, so a change to the UI can be looked at from CI.
 
-use codebug::agent::{Ask, Status, What};
+use codebug::agent::{Ask, Kind, Status, What};
 use codebug::core::{Item, Mood, Peer, Phase, Sort, State};
 use codebug::store::{Cfg, Log, now};
 use codebug::ui::{App, Relay, Tab};
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 
 fn item(mine: bool, sort: Sort, name: &str, text: &str, ok: Option<bool>) -> Item {
     Item { mine, sort, name: name.into(), text: text.into(), id: String::new(), ok }
@@ -57,6 +58,10 @@ fn live(s: &mut State) {
 }
 
 fn shot(name: &str, light: bool, set: impl FnOnce(&mut App)) {
+    shot_after(name, light, None, set);
+}
+
+fn shot_after(name: &str, light: bool, click: Option<&str>, set: impl FnOnce(&mut App)) {
     let dir = std::env::temp_dir().join("game-server");
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::write(
@@ -97,6 +102,10 @@ fn shot(name: &str, light: bool, set: impl FnOnce(&mut App)) {
     ]);
     set(app);
     h.run_steps(12);
+    if let Some(c) = click {
+        h.get_by_label(c).click();
+        h.run_steps(12);
+    }
     let img = h.render().expect("render");
     std::fs::create_dir_all("shots").unwrap();
     img.save(format!("shots/{name}.png")).unwrap();
@@ -141,6 +150,10 @@ fn screens() {
     });
     shot("1-empty", false, |a| {
         (a.cfg.task, a.cfg.side) = (String::new(), false);
+    });
+    shot_after("1-menu", false, Some("Codex"), |a| a.cfg.kind = Kind::Codex);
+    shot_after("8-connection", true, Some("Ask me"), |a| {
+        state(a, |s| s.err = Some("That invite code has already been used. Ask your friend for a new one.".into()))
     });
     shot("5-run", false, |a| a.tab = Tab::Run);
     shot("6-files", false, |a| {

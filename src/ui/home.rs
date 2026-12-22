@@ -12,7 +12,7 @@ use crate::net;
 
 pub const access: [(Access, &str, &str); 3] = [
     (Access::Read, "Read only", "It reads files, but never edits or runs anything"),
-    (Access::Ask, "Ask me", "You approve edits and commands, unless your agent already allows them"),
+    (Access::Ask, "Ask me", "You approve edits and commands your agent doesn't already allow"),
     (Access::Edit, "Edit freely", "Edits in the project are allowed, commands still ask"),
 ];
 
@@ -167,7 +167,8 @@ impl App {
             .inner_margin(egui::Margin { left: 16, right: 8, top: 7, bottom: 7 })
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // a fixed height, or the row fills the page
+                ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), Layout::right_to_left(Align::Center), |ui| {
                     let look = if ok { Look::Main } else { Look::Plain };
                     let hit = btn_on(ui, p, look, "", "Join session", ok && why.is_none()).clicked();
                     let e = edit(TextEdit::singleline(&mut self.code_in), p, "Paste the invite code they sent you");
