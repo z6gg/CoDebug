@@ -1,7 +1,7 @@
 # Installs the program that GitHub Actions built for the release.
 # pkgver and the checksum are filled in by .github/aur.sh on every release.
 pkgname=codebug-bin
-pkgver=1.6.0
+pkgver=1.7.0
 pkgrel=1
 pkgdesc="Your AI agent and your friend's, working together across both PCs"
 arch=('x86_64')
@@ -16,7 +16,7 @@ provides=('codebug')
 conflicts=('codebug')
 options=('!strip' '!debug')
 source=("$url/releases/download/v$pkgver/codebug-$pkgver-linux-x86_64.tar.gz")
-sha256sums=('abd8cb9d552835233e1235521aa6a359460dd5bdcf284afe3334014652964d57')
+sha256sums=('9ef02bccb2fa98264b121c9ec9c64505488444028b6bca66a5ca0786d53a0746')
 
 package() {
   cd "codebug-$pkgver"
