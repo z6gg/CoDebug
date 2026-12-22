@@ -231,7 +231,7 @@ impl App {
         if let Some(d) = &i.logo {
             self.logo.duo(&paint, d, soft(span(t, 0.05, 0.45)));
         }
-        word(&paint, at + vec2(0.0, i.size.at / 2.0 + 44.0), p, t - met + 0.25, i.word * seen.max(1.0 - i.step as f32));
+        word(&paint, at + vec2(0.0, i.size.at / 2.0 + 44.0), p, t - met - 0.05, i.word * seen.max(1.0 - i.step as f32));
 
         let bar = Rect::from_min_size(r.min, vec2(r.width(), shell::tall));
         shell::window_bar(ui, p, bar);
