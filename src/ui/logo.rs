@@ -16,7 +16,7 @@ const off: f32 = 0.176;
 const part: f32 = 0.8;
 
 /// Both tiles on their way. They share one middle and stand on opposite sides of it, so when it
-/// goes round they circle each other, against the clock. The tiles themselves stay upright.
+/// goes round they circle each other. The tiles themselves stay upright.
 pub struct Duo {
     x: Glider,
     y: Glider,
@@ -61,7 +61,7 @@ impl Duo {
             // they swing out as they pick up speed and close in again as they slow down
             let k = soft(turn.speed.abs() / 1.25);
             let reach = off * size * (1.0 + 1.4 * k + 3.0 * self.gap.at) + 15.0 * k;
-            let d = Rot2::from_angle(-turn.at * TAU) * Vec2::splat(side * reach);
+            let d = Rot2::from_angle(turn.at * TAU) * Vec2::splat(side * reach);
             Rect::from_center_size(pos2(self.x.at, self.y.at) + d, Vec2::splat(tile * size))
         })
     }
@@ -200,12 +200,12 @@ mod tests {
             let apart = (you - friend).rem_euclid(TAU);
             assert!((apart - TAU / 2.0).abs() < 0.6, "not opposite each other: {apart}");
             let step = (you - was + TAU / 2.0).rem_euclid(TAU) - TAU / 2.0;
-            assert!(step < 0.001, "goes back");
+            assert!(step > -0.001, "goes back");
             (was, round) = (you, round + step);
             let [a, b] = d.tiles();
             clear += !a.intersects(b) as usize;
         }
-        assert!((round + TAU).abs() < 0.02, "one whole loop against the clock, not {round}");
+        assert!((round - TAU).abs() < 0.02, "one whole loop, not {round}");
         assert!(clear > 20 && d.still());
     }
 }
