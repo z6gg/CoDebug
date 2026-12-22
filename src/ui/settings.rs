@@ -88,6 +88,14 @@ impl App {
         row(ui, p, "Reduce motion", "Turns off the slides and the moving wire", |ui| {
             switch(ui, p, "Reduce motion", &mut self.cfg.still);
         });
+        row(ui, p, "Start animation", "A second of colour when the app opens. A click skips it", |ui| {
+            switch(ui, p, "Start animation", &mut self.cfg.intro);
+        });
+        row(ui, p, "Setup", "The questions from the first start", |ui| {
+            if btn(ui, p, Look::Plain, "", "Run it again").clicked() {
+                self.intro = Some(super::Intro::setup());
+            }
+        });
         row(ui, p, "Flash the taskbar", "When your agent needs an answer", |ui| {
             switch(ui, p, "Flash the taskbar", &mut self.cfg.flash);
         });

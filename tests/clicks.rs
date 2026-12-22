@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use codebug::agent::{Kind, Status};
+use codebug::agent::{Access, Kind, Status};
 use codebug::core::{Mood, Phase, State};
 use codebug::store::Cfg;
 use codebug::ui::{App, Tab};
@@ -13,7 +13,7 @@ use egui_kittest::kittest::Queryable;
 type Win = Harness<'static, App>;
 
 fn window(kind: Kind, dir: &Path, task: &str) -> Win {
-    let cfg = Cfg { kind, dir: dir.to_string_lossy().into(), task: task.into(), ..Default::default() };
+    let cfg = Cfg { kind, dir: dir.to_string_lossy().into(), task: task.into(), ready: true, ..Default::default() };
     let mut h = Harness::builder()
         .with_size([1180.0, 780.0])
         .allow_missing_glyphs()
@@ -98,4 +98,37 @@ fn a_whole_session_with_the_mouse() {
     click(&mut b, "New session");
     until(&mut a, &mut b, "reset", |_, b| look(b, |s| s.phase == Phase::Idle));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_setup_keeps_what_was_picked() {
+    let mut h = Harness::builder()
+        .with_size([1180.0, 780.0])
+        .allow_missing_glyphs()
+        .build_eframe(|cc| App::new(&cc.egui_ctx, Cfg::default(), false));
+    *h.state_mut().status.lock().unwrap() = [Status::Ready, Status::Ready, Status::Ready];
+    // long enough for the animation and for each step to slide in
+    h.run_steps(90);
+    for (pick, next) in [
+        ("", "Get started"),
+        ("Light", "Continue"),
+        ("Codex", "Continue"),
+        ("Read only", "Continue"),
+        ("80 messages", "Continue"),
+    ] {
+        if !pick.is_empty() {
+            click(&mut h, pick);
+        }
+        click(&mut h, next);
+        h.run_steps(30);
+    }
+    click(&mut h, "Open CoDebug");
+    h.run_steps(40);
+    let app = h.state();
+    let c = &app.cfg;
+    assert!(app.intro.is_none() && c.ready && c.light);
+    assert_eq!((c.kind, c.access, c.cap), (Kind::Codex, Access::Read, 80));
+    // the app itself is there and works
+    click(&mut h, "Settings");
+    assert!(h.state().tab == Tab::Settings);
 }

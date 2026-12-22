@@ -8,7 +8,7 @@ use egui_phosphor::regular as ic;
 
 use super::parts::{Look, btn, cut, icon_btn, mix, nav, say};
 use super::theme::{Pal, med, reg};
-use super::{App, Relay, Tab, history};
+use super::{App, Relay, Tab, history, intro};
 use crate::core::{Do, Phase};
 
 pub const side: f32 = 248.0;
@@ -82,29 +82,40 @@ pub fn edges(ctx: &egui::Context) {
     }
 }
 
+/// The middle of the logo in the title bar.
+pub fn mark_at(r: Rect) -> Pos2 {
+    r.left_top() + vec2(29.0, 22.5)
+}
+
+/// Makes the strip drag the window and puts the window buttons on it. Returns what is left of the strip.
+pub fn window_bar(ui: &mut Ui, p: &Pal, r: Rect) -> Ui {
+    let ctx = ui.ctx().clone();
+    let big = ui.input(|i| i.viewport().maximized == Some(true));
+    let grab = ui.interact(r, Id::unique("title-bar"), Sense::click_and_drag());
+    if grab.double_clicked() {
+        ctx.send_viewport_cmd(ViewportCommand::Maximized(!big));
+    } else if grab.drag_started_by(PointerButton::Primary) {
+        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+    }
+
+    let mut right = ui.new_child(UiBuilder::new().max_rect(r).layout(Layout::right_to_left(Align::Center)));
+    right.spacing_mut().item_spacing.x = 0.0;
+    if win_btn(&mut right, p, Win::Close, big) {
+        ctx.send_viewport_cmd(ViewportCommand::Close);
+    }
+    if win_btn(&mut right, p, Win::Max, big) {
+        ctx.send_viewport_cmd(ViewportCommand::Maximized(!big));
+    }
+    if win_btn(&mut right, p, Win::Min, big) {
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+    }
+    right
+}
+
 impl App {
     pub fn title_bar(&mut self, ui: &mut Ui, p: &Pal, open: f32) {
         let r = ui.max_rect();
-        let ctx = ui.ctx().clone();
-        let big = ui.input(|i| i.viewport().maximized == Some(true));
-        let grab = ui.interact(r, Id::unique("title-bar"), Sense::click_and_drag());
-        if grab.double_clicked() {
-            ctx.send_viewport_cmd(ViewportCommand::Maximized(!big));
-        } else if grab.drag_started_by(PointerButton::Primary) {
-            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-        }
-
-        let mut right = ui.new_child(UiBuilder::new().max_rect(r).layout(Layout::right_to_left(Align::Center)));
-        right.spacing_mut().item_spacing.x = 0.0;
-        if win_btn(&mut right, p, Win::Close, big) {
-            ctx.send_viewport_cmd(ViewportCommand::Close);
-        }
-        if win_btn(&mut right, p, Win::Max, big) {
-            ctx.send_viewport_cmd(ViewportCommand::Maximized(!big));
-        }
-        if win_btn(&mut right, p, Win::Min, big) {
-            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
-        }
+        let mut right = window_bar(ui, p, r);
         right.add_space(8.0);
         if self.live() {
             if btn(&mut right, p, Look::Bad, "", "End session").clicked() {
@@ -117,15 +128,11 @@ impl App {
 
         let mut left = ui.new_child(UiBuilder::new().max_rect(r).layout(Layout::left_to_right(Align::Center)));
         left.add_space(16.0);
-        let (mark, _) = left.allocate_exact_size(vec2(26.0, 20.0), Sense::hover());
-        // the app's sign: two screens and the line between them
-        let paint = left.painter();
-        for (x, c) in [(0.0, p.you), (16.0, p.friend)] {
-            let b = Rect::from_min_size(mark.left_top() + vec2(x, 5.0), vec2(10.0, 9.0));
-            paint.rect_stroke(b, 3, Stroke::new(1.8, c), egui::StrokeKind::Inside);
+        left.allocate_exact_size(vec2(26.0, 20.0), Sense::hover());
+        // while the intro flies the logo here, it draws it
+        if self.intro.is_none() {
+            intro::mark(left.painter(), mark_at(r), 1.0, p, 1.0, 1.0);
         }
-        let y = mark.top() + 9.5;
-        paint.line_segment([pos2(mark.left() + 10.0, y), pos2(mark.left() + 16.0, y)], Stroke::new(1.8, p.muted));
         left.add_space(8.0);
         let word = if self.cfg.side { "Hide sidebar" } else { "Show sidebar" };
         if icon_btn(&mut left, p, ic::SIDEBAR_SIMPLE, word).clicked() {

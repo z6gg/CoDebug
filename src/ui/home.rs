@@ -84,7 +84,7 @@ impl App {
     }
 
     /// What is in the way when the chosen agent can't be used yet, and the button that fixes it.
-    fn agent_help(&mut self, ui: &mut Ui, p: &Pal) {
+    pub fn agent_help(&mut self, ui: &mut Ui, p: &Pal) {
         let k = self.cfg.kind;
         let (what, icon, word) = match self.agent_status(k) {
             Status::Missing => ("is not installed on this PC", ic::DOWNLOAD_SIMPLE, "Install"),
@@ -194,7 +194,7 @@ impl App {
     }
 
     /// One line that says how a friend can get through to this PC.
-    fn reach(&self, ui: &mut Ui, p: &Pal) {
+    pub fn reach(&self, ui: &mut Ui, p: &Pal) {
         let relay = *self.relay.lock().unwrap();
         let mut names: Vec<&str> = if matches!(relay, Relay::Ok(_)) { vec!["the internet"] } else { vec![] };
         for (n, _) in &self.ways {

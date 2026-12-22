@@ -22,6 +22,10 @@ pub struct Cfg {
     pub flash: bool,
     /// the sidebar is open
     pub side: bool,
+    /// the setup was done
+    pub ready: bool,
+    /// play the short start animation
+    pub intro: bool,
     pub models: [String; 3],
     pub cmds: Vec<String>,
 }
@@ -40,6 +44,8 @@ impl Default for Cfg {
             still: false,
             flash: true,
             side: true,
+            ready: false,
+            intro: true,
             models: Default::default(),
             cmds: vec![],
         }

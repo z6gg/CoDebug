@@ -3,10 +3,12 @@ mod code;
 mod files;
 mod history;
 mod home;
+mod intro;
 mod parts;
 mod run;
 mod session;
 mod settings;
+mod setup;
 mod shell;
 mod text;
 mod theme;
@@ -26,6 +28,7 @@ use crate::net::{self, Opts};
 use crate::proc::{self, Job, Wake};
 use crate::snap::{Change, Snap};
 use crate::store::{self, Cfg, Log};
+pub use intro::Intro;
 use parts::{Look, btn, ease, say};
 use theme::{Pal, bold, med, reg};
 
@@ -47,6 +50,8 @@ pub enum Relay {
 }
 
 pub struct App {
+    /// on screen instead of the app while the start animation or the setup runs
+    pub intro: Option<Intro>,
     pub cfg: Cfg,
     pub core: Core,
     pub tab: Tab,
@@ -100,7 +105,13 @@ impl App {
         let c = ctx.clone();
         let wake: Wake = Arc::new(move || c.request_repaint());
         let core = Core::new(rt.handle(), wake.clone(), Opts::default(), probe);
+        let intro = match (cfg.ready, cfg.intro && probe) {
+            (false, _) => Some(Intro::new(true)),
+            (true, true) => Some(Intro::new(false)),
+            _ => None,
+        };
         let mut app = Self {
+            intro,
             core,
             tab: Tab::Session,
             status: Arc::new(Mutex::new([Status::Checking, Status::Checking, Status::Checking])),
@@ -511,6 +522,11 @@ impl eframe::App for App {
         self.tick(&ctx, now);
         let p = self.pal();
         let still = self.cfg.still;
+        if self.intro_page(ui, &p, now) {
+            self.tab_at = now;
+            self.popups(&ctx, &p, now);
+            return shell::edges(&ctx);
+        }
         let open = ease(ctx.animate_bool_with_time(egui::Id::unique("side-open"), self.cfg.side, if still { 0.0 } else { 0.2 }));
         ui.painter().rect_filled(ui.max_rect(), 0, p.shell);
         let bare = |p: Panel| p.resizable(false).show_separator_line(false).frame(Frame::NONE);
@@ -553,6 +569,7 @@ impl eframe::App for App {
             }
         });
         self.popups(&ctx, &p, now);
+        self.curtain(&ctx, &p);
         shell::edges(&ctx);
     }
 

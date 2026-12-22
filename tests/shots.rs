@@ -76,6 +76,7 @@ fn shot_after(name: &str, light: bool, click: Option<&str>, set: impl FnOnce(&mu
         task: "Omar gets \"connection refused\" when joining my server on port 7777. It works on my own PC.".into(),
         cmds: vec!["npm run dev -- --host".into(), "npm test".into()],
         light,
+        ready: true,
         ..Default::default()
     };
     let mut h = Harness::builder()
@@ -166,4 +167,39 @@ fn screens() {
     });
     shot("8-settings", false, |a| a.tab = Tab::Settings);
     shot("8-settings-light", true, |a| a.tab = Tab::Settings);
+}
+
+/// The start animation and the setup, frame by frame: one step here is 0.05 s of animation.
+#[test]
+fn start() {
+    let film = |light: bool, name: &str| {
+        let mut h = Harness::builder()
+            .with_size([1220.0, 800.0])
+            .with_step_dt(0.05)
+            .allow_missing_glyphs()
+            .wgpu()
+            .build_eframe(|cc| App::new(&cc.egui_ctx, Cfg { name: "Sara".into(), light, ..Default::default() }, false));
+        *h.state_mut().status.lock().unwrap() = [Status::Ready, Status::SignIn, Status::Missing];
+        *h.state_mut().relay.lock().unwrap() = Relay::Ok(590);
+        std::fs::create_dir_all("shots").unwrap();
+        let mut n = 0;
+        let mut snap = |h: &mut Harness<App>, steps: usize| {
+            h.run_steps(steps);
+            n += 1;
+            h.render().expect("render").save(format!("shots/{name}-{n:02}.png")).unwrap();
+        };
+        for steps in [10, 10, 12, 5, 8, 14, 30] {
+            snap(&mut h, steps);
+        }
+        for b in ["Get started", "Continue", "Continue", "Continue", "Continue"] {
+            h.get_by_label(b).click();
+            snap(&mut h, 44);
+        }
+        h.get_by_label("Open CoDebug").click();
+        for steps in [8, 5, 5, 5, 14] {
+            snap(&mut h, steps);
+        }
+    };
+    film(false, "0-dark");
+    film(true, "0-light");
 }
