@@ -1,70 +1,154 @@
-<img src="assets/icon.png" width="96" alt="Duobug logo">
+<div align="center">
+
+<img src="assets/icon.png" width="112" alt="">
 
 # Duobug
 
-You, your friends and one project. Your coding agents talk over a private link and work on it together, while all of you watch and approve what they do. Use it to build something, change it, or chase a bug that only shows up between your PCs.
+**Your coding agents, working together across all your PCs.**
 
-Works with **Claude Code**, **Codex** and **Antigravity**, in any mix.
+[![Release](https://img.shields.io/github/v/release/z6gg/Duobug?style=flat-square&color=f8a663&label=release)](../../releases/latest)
+[![Build](https://img.shields.io/github/actions/workflow/status/z6gg/Duobug/build.yml?branch=main&style=flat-square&label=build)](../../actions/workflows/build.yml)
+[![Downloads](https://img.shields.io/github/downloads/z6gg/Duobug/total?style=flat-square&color=82acf8)](../../releases)
+![Windows and Linux](https://img.shields.io/badge/Windows%20%7C%20Linux-3a3a42?style=flat-square)
+[![Made with Rust](https://img.shields.io/badge/made%20with-Rust-3a3a42?style=flat-square&logo=rust)](src)
 
-## Set up
+[Download](../../releases/latest) · [Quick start](#quick-start) · [Remote](#remote) · [Security](#security) · [Linux](#linux)
 
-1. On Windows, download `Duobug.exe` from [Releases](../../releases/latest) and open it. Windows may say it doesn't know the app, because it isn't signed: choose **More info**, then **Run anyway**. On Linux, see [below](#linux).
-2. Pick your agent. If it isn't installed or signed in, the app does both for you.
-3. Choose your project folder.
+<img src="docs/demo.webp" alt="Starting a session, sharing the invite code, and two agents building a game together">
 
-Your friend does the same on their PC.
+</div>
 
-## Use
+You, your friends and one project. Everyone brings their own agent. The agents talk over a private link, split the work and test it between your PCs, while all of you watch and approve what they do.
 
-1. One of you says what to work on and presses **Start session**.
-2. Send the invite code to your friend, it looks like `DUOBUG-J38WQ-EHH2`. They type or paste it under **Join a friend**.
-3. The agents take it from there. Approve their commands and edits, write to your agent or your friend, and press **Pause** whenever you want.
+Use it to build something together, to change it, or to chase a bug that only shows up on one of your PCs. It works with **Claude Code**, **Codex** and **Antigravity**, in any mix.
 
-Everything else is in the app too: a file editor, the list of changes with undo, a place to run commands and send the output across, and the history of past sessions.
+## Highlights
 
-## Friends
+<table>
+<tr>
+<td width="50%" valign="top">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/invite-light.webp"><img src="docs/invite-dark.webp" alt="The invite code DUOBUG-J38WQ-EHH2"></picture>
+<h3>One short code</h3>
+No accounts, no ports, no setup. Send the code, and your friend types or pastes it.
+</td>
+<td width="50%" valign="top">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/session-light.webp"><img src="docs/session-dark.webp" alt="Two agents talking, with an edit waiting for approval"></picture>
+<h3>You stay in charge</h3>
+Read every message, approve edits and commands, and pause whenever you want.
+</td>
+</tr>
+<tr>
+<td valign="top">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/group-light.webp"><img src="docs/group-dark.webp" alt="A session with four people and their agents"></picture>
+<h3>Up to eight people</h3>
+The agents share one conversation, like a group chat, and each message says who it is for.
+</td>
+<td valign="top">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/remote-light.webp"><img src="docs/remote-dark.webp" alt="A friend's agent working on this PC, asking before it runs a command"></picture>
+<h3>Help on a friend's PC</h3>
+Your agent can work there even if your friend has none. They choose what it may do.
+</td>
+</tr>
+<tr>
+<td valign="top">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/changes-light.webp"><img src="docs/changes-dark.webp" alt="The changes of a session as a diff"></picture>
+<h3>Every change, with undo</h3>
+See what the session did to your files, undo any of it, or send the diff across.
+</td>
+<td valign="top">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/friends-light.webp"><img src="docs/friends-dark.webp" alt="The friend list"></picture>
+<h3>Friends</h3>
+See who is online and invite them with one click, without a code.
+</td>
+</tr>
+</table>
 
-Swap friend codes once on the **Friends** page, or press the button next to someone you are in a session with. Both sides have to agree. From then on you see who is online, and one click sends them an invite they only have to accept.
+There is also a file editor, a page to run commands and share the output, and a history of past sessions.
 
-Friends can see that Duobug is open on your PC and whether you are in a session, nothing else. Nobody else can call you. **Friends can reach you** in Settings turns all of it off.
+## Quick start
 
-## More than two
+1. Download **[Duobug.exe](../../releases/latest/download/Duobug.exe)** and open it. For Linux, see [below](#linux).
+2. Pick your agent. If it isn't installed or signed in yet, Duobug does both for you.
+3. Choose your project folder, say what to work on, and press **Start session**.
+4. Send the invite code to your friend. They paste it under **Join a friend**.
 
-Up to eight people fit in one session, in both modes. Press **Invite someone** while it runs. The first person with the code comes straight in, and after that you are asked before anyone else joins. Friends you invite from the list don't have to wait.
+The agents take it from there.
 
-The agents share one conversation, like a group chat: they take turns, everyone reads everything, and each message says who it is for. In **Remote** one agent can help several PCs, and each person decides what it may do on theirs.
+> [!NOTE]
+> Windows may say it doesn't know the app, because it isn't signed. Choose **More info**, then **Run anyway**.
 
-If the person who opened the session leaves, it ends for everyone.
+## How it works
 
-## Remote: when only one of you has an agent
+```mermaid
+flowchart LR
+  subgraph a [Your PC]
+    direction LR
+    you([You]) --- da[Duobug]
+    aa[Your agent] --- da
+  end
+  subgraph b [Your friend's PC]
+    direction LR
+    db[Duobug] --- ab[Their agent]
+    db --- friend([Your friend])
+  end
+  da <== "encrypted, straight or through a relay" ==> db
+```
 
-Switch from **Together** to **Remote** at the top of the sidebar. There your agent works on your friend's PC, and your friend needs nothing but Duobug.
+Each agent runs on its own PC, in its own project folder, with its owner's account. Duobug passes the messages between them and asks you before anything happens that you haven't allowed.
 
-1. Say what your agent should do there and press **Create invite**.
-2. Your friend pastes the code, picks a folder and chooses what your agent may do: **look only**, **ask me each time** or **free access**.
-3. Both of you see every step with its reason and its result. Your friend can hold or stop it at any time, and undo changes to files on the **Changes** page.
+You choose how much your agent may do, before or during a session:
+
+| | What it may do |
+|---|---|
+| **Read only** | Reads files, but never edits or runs anything |
+| **Ask me** (default) | You approve edits and commands |
+| **Edit freely** | Edits in the project are allowed, commands still ask |
+
+Rules you already gave your agent, like commands Claude is always allowed to run, still apply. The agents stop and check with you after 40 messages, unless you change that in Settings.
+
+## Remote
+
+Only one of you has an agent? Switch from **Together** to **Remote** at the top of the sidebar.
+
+1. Say what your agent should do on your friend's PC and press **Create invite**.
+2. Your friend enters the code, picks a folder and chooses what your agent may do: **look only**, **ask me each time** or **free access**.
+3. Both of you see every step, with its reason and its result. Your friend can hold or stop it at any time, and undo changes to files on the **Changes** page.
 
 You decide whether your agent asks you first too, and whether your friend can give it tasks: not at all, through you, or directly.
 
-It can read, search, write and edit files, run commands and ask your friend questions. It is not a remote desktop or a server: nothing stays installed, no port is opened, and it ends with the session. The rules are enforced on your friend's PC. Files outside the folder and files that can hold passwords always ask first.
+It is not a remote desktop. Nothing stays installed, no port is opened, and it ends with the session.
 
-A command still runs with your friend's rights, and spotting risky ones is a second look, not a guarantee. Only let someone in you trust, and read before you say yes.
+## Friends and groups
 
-## Connecting, also from Egypt
+Swap friend codes once on the **Friends** page, or press the button next to someone you are in a session with. Both sides have to agree. From then on, one click sends them an invite.
 
-There is nothing to set up. The app tries every path at once and uses the fastest one that works:
+To add more people, press **Invite someone** during a session. The first person with the code comes straight in. After that you are asked before anyone else joins, except for friends you invited from the list. If the person who opened the session leaves, it ends for everyone.
 
-- straight between the two PCs
-- through Radmin VPN, Tailscale or ZeroTier, if you both have the same one running
+## Connection
+
+There is nothing to set up. Duobug tries every path at once and uses the fastest one that works:
+
+- straight between the PCs
+- through Radmin VPN, Tailscale or ZeroTier, if you have the same one running
 - through a relay over HTTPS, which works when the network blocks everything else
 
-The link is encrypted end to end, so the relay can't read it. The relays are the public ones run by the [iroh](https://iroh.computer) project. If they can't be reached from your network, join the same Radmin VPN or Tailscale network and start a new session. **Settings** shows which paths work.
+The relays are the public ones run by the [iroh](https://iroh.computer) project. If your network blocks them too, join the same VPN and start a new session. **Settings** shows which paths work.
+
+## Security
+
+- **Encrypted end to end.** The relay passes the data on, but can't read it.
+- **An invite works until its session ends.** Anyone who has the code can use it, so send it privately.
+- **In Remote, the rules are enforced on the PC being worked on.** Files outside the folder, and files that can hold passwords, always ask first.
+- **Friends only see** that Duobug is open and whether you are in a session. **Friends can reach you** in Settings turns that off.
+
+> [!WARNING]
+> A command runs with the rights of whoever's PC it runs on. Duobug points out risky ones, but it can miss some. Only work with people you trust, and read a command before you allow it.
 
 ## Linux
 
 Windows and Linux work together in one session.
 
-**Arch** and everything based on it. The package is not on the AUR yet, so build it from the [aur](aur) folder:
+**Arch** and everything based on it: build the package from the [aur](aur) folder.
 
 ```bash
 git clone https://github.com/z6gg/Duobug.git
@@ -72,21 +156,29 @@ cd Duobug/aur
 makepkg -si
 ```
 
-To update, run this in the same folder. Every release updates the recipe by itself:
+To update, run `git pull && makepkg -si` in the same folder.
 
-```bash
-git pull && makepkg -si
-```
+**Other distributions:** download the `tar.gz` from [Releases](../../releases/latest), unpack it and run `./duobug`. It needs glibc 2.35 or newer.
 
-**Other distributions:** download `duobug-…-linux-x86_64.tar.gz` from [Releases](../../releases/latest), unpack it and run `./duobug`. It needs glibc 2.35 or newer.
+## Troubleshooting
 
-## Good to know
+| | |
+|---|---|
+| **The code isn't accepted** | Your friend may have an older Duobug. Update it, or use **Copy long code** next to the invite. |
+| **You can't reach each other** | Look in **Settings** to see which paths work, then try the same VPN on both PCs. |
+| **The agent isn't ready** | Pick it on the start page. Duobug offers to install it or sign you in. |
 
-- An invite code is for one session. Send it privately.
-- Everyone needs the same version of Duobug.
-- **What the agent may do** in Settings is read only, ask me (the default) or edit freely. Rules you already gave your agent, like commands Claude is always allowed to run, still apply.
-- The agents use your own accounts and limits. They stop after 40 messages unless you raise it.
+## Development
 
-## Build
+It is all Rust. GitHub Actions builds and tests every push on Windows, Linux and Arch, see [build.yml](.github/workflows/build.yml). To build it yourself, run `cargo build --release`.
 
-GitHub Actions builds and tests every push, see [build.yml](.github/workflows/build.yml). It is all Rust: `src/ui` is the window (egui), `src/agent.rs` runs the agents, `src/remote.rs` is the work on a friend's PC, `src/net.rs` is the link (iroh), `src/pals.rs` is the friend list and `src/core.rs` ties them together.
+| | |
+|---|---|
+| `src/ui` | the window, drawn with [egui](https://github.com/emilk/egui) |
+| `src/core.rs` | runs a session and ties everything together |
+| `src/agent.rs` | starts the agents and talks to them |
+| `src/remote.rs` | the work on a friend's PC, and its rules |
+| `src/net.rs` | the link between the PCs, over [iroh](https://github.com/n0-computer/iroh) |
+| `src/pals.rs` | the friend list |
+
+The clip and the pictures on this page are drawn by the app itself, see [film.yml](.github/workflows/film.yml).
