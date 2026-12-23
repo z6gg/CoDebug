@@ -825,7 +825,7 @@ impl Engine {
     }
 
     fn decide(&mut self, w: Wait, r: Reply) {
-        let dir = self.hands.as_ref().and_then(|_| self.go.as_ref()).map_or(PathBuf::new(), |g| g.dir.clone());
+        let dir = self.hands.as_ref().and(self.go.as_ref()).map_or(PathBuf::new(), |g| g.dir.clone());
         match (r, &w) {
             (Reply::Session, Wait::Call(pc, c)) => self.yes.insert(far_key(*pc, &c.act)),
             (Reply::Session, Wait::Act(_, act)) => self.yes.insert(act.key(&dir)),

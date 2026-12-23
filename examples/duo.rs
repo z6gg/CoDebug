@@ -24,11 +24,12 @@ fn go(kind: &str, dir: &str, name: &str) -> Go {
         exe,
         dir: dir.into(),
         access: Access::Ask,
-        model: model.into(),
+        tune: duobug::agent::Tune { model: model.into(), ..Default::default() },
         name: name.into(),
         cap: 8,
         keep: false,
         card: None,
+        old: None,
     }
 }
 

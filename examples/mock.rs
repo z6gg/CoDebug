@@ -74,7 +74,7 @@ fn main() {
         let v: Value = serde_json::from_slice(&std::fs::read(&args[n + 1]).unwrap()).unwrap();
         let f = &v["mcpServers"]["friend"];
         assert!(has("--strict-mcp-config"));
-        while let Some(v) = lines.next() {
+        for v in lines.by_ref() {
             if v["type"] == "user" {
                 let text = far(f["command"].as_str().unwrap(), pairs(&f["env"])) + "[[done]]";
                 out(json!({"type": "result", "subtype": "success", "is_error": false, "result": text}));

@@ -433,7 +433,7 @@ impl App {
             if new.live && !was.live {
                 self.notify(ctx, &format!("{friend} is here"), "You are connected and can start.");
             }
-            if let Some(i) = said.last().filter(|_| new.said > was.said) {
+            if let Some(i) = said.next_back().filter(|_| new.said > was.said) {
                 self.notify(ctx, &i.name, &i.text);
             }
             if let Some(c) = calls.last().filter(|_| new.calls > was.calls) {

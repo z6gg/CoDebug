@@ -434,7 +434,7 @@ impl Desk {
                 _ = tick.tick() => {
                     self.list.lock().unwrap().me = Some(Card { id: me.clone(), addrs: net::doors(&ep) });
                     // whoever comes online calls everyone, so trying again can wait
-                    if n < 2 || n % 5 == 0 {
+                    if n < 2 || n.is_multiple_of(5) {
                         self.look();
                     }
                     n += 1;

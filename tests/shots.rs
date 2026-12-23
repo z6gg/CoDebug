@@ -39,6 +39,7 @@ fn pals(app: &App, call: bool) {
             task: "Connect my website to your server and find out why the login loops".into(),
             far: false,
             code: "cd2-x".into(),
+            again: false,
         }];
     }
 }

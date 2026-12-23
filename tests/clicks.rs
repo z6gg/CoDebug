@@ -211,7 +211,14 @@ fn a_friend_calls() {
     click(&mut a, "Start session");
     until(&mut a, &mut b, "invite", |a, _| look(a, |s| matches!(s.phase, Phase::Inviting { .. })));
     let code = look(&a, |s| s.desk.as_ref().unwrap().invite().unwrap());
-    let call = duobug::pals::Call { id: "x".into(), name: "Ann".into(), task: "the port is closed".into(), far: false, code };
+    let call = duobug::pals::Call {
+        id: "x".into(),
+        name: "Ann".into(),
+        task: "the port is closed".into(),
+        far: false,
+        code,
+        again: false,
+    };
     b.state().pals.list.lock().unwrap().calls.push(call);
     b.run_steps(20);
     click(&mut b, "Friends");
