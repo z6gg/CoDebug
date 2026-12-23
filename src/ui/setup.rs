@@ -265,8 +265,8 @@ fn sends(paint: &Painter, r: Rect, p: &Pal, t: f32) {
     let k = soft(((t % 2.8) - 0.4) / 1.3);
     let at = a.lerp(b, k) - vec2(0.0, (k * std::f32::consts::PI).sin() * 34.0);
     let seen = soft(k * 6.0) * soft((1.0 - k) * 6.0);
-    paint.rect_filled(Rect::from_center_size(at, vec2(50.0, 22.0)), 7, p.main.gamma_multiply(seen));
-    paint.text(at, Align2::CENTER_CENTER, "cd2-…", mono(11.5), p.ink.gamma_multiply(seen));
+    paint.rect_filled(Rect::from_center_size(at, vec2(76.0, 22.0)), 7, p.main.gamma_multiply(seen));
+    paint.text(at, Align2::CENTER_CENTER, "DUOBUG-…", mono(11.5), p.ink.gamma_multiply(seen));
 }
 
 fn works(paint: &Painter, r: Rect, p: &Pal, t: f32) {

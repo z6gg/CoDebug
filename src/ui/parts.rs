@@ -7,7 +7,7 @@ use eframe::egui::{
 };
 use egui_phosphor::regular as ic;
 
-use super::glow::Glow;
+use super::glow::{Glow, wheel};
 use super::motion::{down as below, flow, grow, hop, moved, remember, stretch};
 use super::text;
 use super::theme::{Pal, bold, med, mono, reg};
@@ -247,7 +247,8 @@ pub fn shimmer(ui: &mut Ui, p: &Pal, s: &str, font: FontId, wide: f32) -> Respon
     let mut job = LayoutJob::default();
     for (i, c) in s.chars().enumerate() {
         let k = if p.still { 0.5 } else { (-((i as f32 - at) / 4.5).powi(2)).exp() };
-        job.append(c.encode_utf8(&mut [0; 4]), 0.0, egui::TextFormat::simple(font.clone(), mix(p.faint, p.text, k)));
+        let hot = mix(p.text, wheel(i as f32 * 0.02 - t * 0.1, p), 0.8 * p.free());
+        job.append(c.encode_utf8(&mut [0; 4]), 0.0, egui::TextFormat::simple(font.clone(), mix(p.faint, hot, k)));
     }
     job.wrap = TextWrapping::truncate_at_width(wide);
     if !p.still {
@@ -295,7 +296,23 @@ pub fn round(ui: &mut Ui, p: &Pal, icon: &str, name: &str, on: bool) -> Response
 
 /// A setting that sits quietly in a composer and opens a menu.
 pub fn chip(ui: &mut Ui, p: &Pal, icon: &str, label: &str, menu: bool) -> Response {
-    let g = ui.painter().layout_no_wrap(text::one(label), reg(13.0), Color32::PLACEHOLDER);
+    chip_in(ui, p, icon, label, menu, None)
+}
+
+/// With `lit` every letter has a colour of its own, by its place from 0 to 1.
+pub fn chip_in(ui: &mut Ui, p: &Pal, icon: &str, label: &str, menu: bool, lit: Option<&dyn Fn(f32) -> Color32>) -> Response {
+    let g = match lit {
+        None => ui.painter().layout_no_wrap(text::one(label), reg(13.0), Color32::PLACEHOLDER),
+        Some(f) => {
+            let mut job = LayoutJob::default();
+            let n = label.chars().count() as f32;
+            for (i, c) in label.chars().enumerate() {
+                let ink = f((i as f32 + 2.0) / (n + 2.0));
+                job.append(c.encode_utf8(&mut [0; 4]), 0.0, egui::TextFormat::simple(med(13.0), ink));
+            }
+            ui.painter().layout_job(job)
+        }
+    };
     let w = g.size().x + 36.0 + if menu { 16.0 } else { 0.0 };
     let (r, res) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
     res.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
@@ -305,7 +322,7 @@ pub fn chip(ui: &mut Ui, p: &Pal, icon: &str, label: &str, menu: bool) -> Respon
     let ink = mix(p.muted, p.text, hot);
     let y = r.center().y;
     ui.painter().rect_filled(r.shrink(down * 1.5), 9, p.raised.gamma_multiply(hot));
-    ui.painter().text(pos2(r.left() + 9.0, y), Align2::LEFT_CENTER, icon, reg(15.0), ink);
+    ui.painter().text(pos2(r.left() + 9.0, y), Align2::LEFT_CENTER, icon, reg(15.0), lit.map_or(ink, |f| f(0.0)));
     ui.painter().galley(pos2(r.left() + 29.0, y - g.size().y / 2.0), g, ink);
     if menu {
         let g = ui.painter().layout_no_wrap(ic::CARET_DOWN.to_owned(), reg(11.0), ink);
@@ -318,14 +335,23 @@ pub fn chip(ui: &mut Ui, p: &Pal, icon: &str, label: &str, menu: bool) -> Respon
 
 /// One choice in a menu, with a line under the name that explains it.
 pub fn pick(ui: &mut Ui, p: &Pal, wide: f32, name: &str, hint: &str, on: bool) -> bool {
+    pick_in(ui, p, wide, None, name, hint, on)
+}
+
+pub fn pick_in(ui: &mut Ui, p: &Pal, wide: f32, pic: Option<(&str, Color32)>, name: &str, hint: &str, on: bool) -> bool {
     let (r, res) = ui.allocate_exact_size(vec2(wide, 48.0), Sense::click());
     res.widget_info(|| WidgetInfo::selected(Role::MenuItemRadio, true, on, name));
     let hot = flow(ui, res.id, res.hovered() || res.has_focus(), 0.14);
     ui.painter().rect_filled(r, 9, p.raised.gamma_multiply(hot));
     let paint = ui.painter();
-    let wide = wide - 44.0;
-    cut(paint, pos2(r.left() + 12.0, r.center().y - 9.0), wide, name, med(13.5), p.text);
-    cut(paint, pos2(r.left() + 12.0, r.center().y + 10.0), wide, hint, reg(12.5), p.muted);
+    let mut x = r.left() + 12.0;
+    if let Some((pic, ink)) = pic {
+        paint.text(pos2(x, r.center().y), Align2::LEFT_CENTER, pic, reg(18.0), ink);
+        x += 31.0;
+    }
+    let wide = r.right() - 32.0 - x;
+    cut(paint, pos2(x, r.center().y - 9.0), wide, name, med(13.5), p.text);
+    cut(paint, pos2(x, r.center().y + 10.0), wide, hint, reg(12.5), p.muted);
     if on {
         paint.text(pos2(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, ic::CHECK, reg(15.0), p.text);
     }
@@ -385,6 +411,7 @@ pub fn column<R>(ui: &mut Ui, wide: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 /// The rounded box you write in, with the light around it. `rest` is how much of it is always there.
 pub fn composer<R>(ui: &mut Ui, p: &Pal, id: egui::Id, rest: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let rest = rest.max(0.6 * p.free());
     let glow = Glow { bend: 18.0, rest, power: if rest > 0.0 { 1.0 } else { 0.7 } };
     glow.show(ui, p, id, |ui| {
         let res = Frame::new()

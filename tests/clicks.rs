@@ -105,8 +105,9 @@ fn a_friend_without_an_agent_gets_help() {
     b.state_mut().code_in = code;
     b.run_steps(2);
     click(&mut b, "Continue");
+    until(&mut a, &mut b, "whose agent it is", |_, b| b.state().visit.is_some());
     b.run_steps(20);
-    assert!(b.state().visit.is_some() && look(&b, |s| s.phase == Phase::Idle), "nobody is let in before a yes");
+    assert!(look(&b, |s| s.phase == Phase::Idle), "nobody is let in before a yes");
     click(&mut b, "Ask me each time");
     click(&mut b, "Allow and connect");
     until(&mut a, &mut b, "solution", |a, b| [a, b].iter().all(|h| look(h, |s| s.mood == Mood::Solved)));

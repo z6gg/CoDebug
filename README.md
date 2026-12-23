@@ -19,7 +19,7 @@ Your friend does the same on their PC.
 ## Use
 
 1. One of you says what to work on and presses **Start session**.
-2. Send the invite code to your friend. They paste it under **Join a friend**.
+2. Send the invite code to your friend, it looks like `DUOBUG-J38WQ-EHH2`. They type or paste it under **Join a friend**.
 3. The agents take it from there. Approve their commands and edits, write to your agent or your friend, and press **Pause** whenever you want.
 
 Everything else is in the app too: a file editor, the list of changes with undo, a place to run commands and send the output across, and the history of past sessions.

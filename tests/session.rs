@@ -63,6 +63,8 @@ async fn session(a: Kind, b: Kind, guest_access: Access, opts: Opts) {
         _ => None,
     })
     .await;
+    // the short one needs the relay
+    assert_eq!(code.starts_with("DUOBUG-"), opts.relay, "{code}");
     guest.act(Do::Join(go(b, guest_access, "Bob"), code.clone()));
 
     let live = |s: &State| (s.phase == Phase::Live).then_some(());
@@ -124,7 +126,7 @@ async fn bad_code_is_explained() {
     let c = Core::new(&tokio::runtime::Handle::current(), Arc::new(|| {}), local, false);
     c.act(Do::Join(go(Kind::Claude, Access::Ask, "Bob"), "nonsense".into()));
     let e = until(&c, "error", |s| s.err.clone()).await;
-    assert!(e.contains("cd2-"));
+    assert!(e.contains("DUOBUG-"));
 }
 
 /// One agent, working on the PC of someone who has none.

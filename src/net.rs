@@ -178,6 +178,12 @@ impl Desk {
         self.keys.lock().unwrap().insert(key);
         Some(Invite { key, ..base }.encode(help.as_deref()))
     }
+
+    /// The whole invite, for when the short code can't be looked up.
+    pub fn long(&self) -> Option<String> {
+        let (base, help) = self.base.lock().unwrap().clone()?;
+        Some(base.encode(help.as_deref()))
+    }
 }
 
 fn fresh() -> [u8; 16] {
@@ -205,6 +211,91 @@ pub enum Code {
     Friend,
     /// made by an older Duobug
     Old,
+}
+
+/// What people pass on is only a word. The PC that made it opens a door on the network that can be
+/// found with nothing but that word, and hands out the real invite there.
+const door: &[u8] = b"duobug/door/1";
+/// No I, L, O and U, they are too easy to mix up.
+const letters: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+type Word = [u8; 9];
+
+fn spell(w: &Word, help: bool) -> String {
+    let s = String::from_utf8_lossy(w);
+    format!("{}-{}-{}", if help { "REMOTE" } else { "DUOBUG" }, &s[..5], &s[5..])
+}
+
+/// The word in a short code, and whether it lets an agent in.
+fn short(s: &str) -> Option<(Word, bool)> {
+    let s: String = s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_uppercase()).collect();
+    let (rest, help) = match s.strip_prefix("DUOBUG") {
+        Some(r) => (r, false),
+        None => (s.strip_prefix("REMOTE")?, true),
+    };
+    let same = |b| match b {
+        b'O' => b'0',
+        b'I' | b'L' => b'1',
+        b'U' => b'V',
+        b => b,
+    };
+    Some((rest.bytes().map(same).collect::<Vec<_>>().try_into().ok()?, help))
+}
+
+/// The key of the door. Slow on purpose, so nobody can go through all the words.
+fn cut(w: &Word) -> SecretKey {
+    let mut k = blake3::derive_key("duobug invite door 1", w);
+    for _ in 0..1 << 18 {
+        k = *blake3::hash(&k).as_bytes();
+    }
+    SecretKey::from_bytes(&k)
+}
+
+async fn open() -> Option<(Word, Endpoint)> {
+    let raw = SecretKey::generate().to_bytes();
+    let w: Word = std::array::from_fn(|i| letters[raw[i] as usize % 32]);
+    let key = tokio::task::spawn_blocking(move || cut(&w)).await.ok()?;
+    let ep = Endpoint::builder(presets::N0).secret_key(key).alpns(vec![door.to_vec()]).bind().await.ok()?;
+    timeout(Duration::from_secs(12), ep.online()).await.ok()?;
+    Some((w, ep))
+}
+
+/// Gives the invite to everyone who finds the door.
+async fn hand(ep: Endpoint, long: String) {
+    while let Some(i) = ep.accept().await {
+        let long = long.clone();
+        tokio::spawn(async move {
+            let Ok(Ok(c)) = timeout(Duration::from_secs(20), i.into_future()).await else { return };
+            let Ok(mut s) = c.open_uni().await else { return };
+            let _ = put(&mut s, &long).await;
+            let _ = s.finish();
+            let _ = timeout(Duration::from_secs(10), c.closed()).await;
+        });
+    }
+}
+
+/// The whole invite behind a short code.
+pub async fn find(code: &str, o: Opts) -> Result<String, String> {
+    let (w, help) = short(code).ok_or("That is not a Duobug invite code.")?;
+    let to = tokio::task::spawn_blocking(move || cut(&w).public()).await.map_err(|e| e.to_string())?;
+    let ep = bind(o).await?;
+    let mut got = None;
+    for n in 0..3 {
+        if n > 0 {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        let ask = timeout(Duration::from_secs(15), async {
+            let c = ep.connect(EndpointAddr::new(to), door).await.map_err(|e| e.to_string())?;
+            let mut r = c.accept_uni().await.map_err(|e| e.to_string())?;
+            get::<String>(&mut r).await
+        });
+        if let Ok(Ok(s)) = ask.await {
+            // it has to be for what the short code said
+            got = Invite::parse(&s).filter(|i| matches!(i.1, Code::Help(_)) == help).map(|_| s);
+            break;
+        }
+    }
+    ep.close().await;
+    got.ok_or("Nobody is waiting with this code. Check the letters, or ask your friend for a new one. They can also send you the long code.".into())
 }
 
 const near: (&str, &str) = ("https://", ".relay.n0.iroh.link./");
@@ -261,6 +352,10 @@ pub fn read(code: &str) -> Option<Code> {
     let s = bare(code);
     if s.starts_with("cd1-") || s.starts_with("cdr1-") {
         return Some(Code::Old);
+    }
+    if let Some((_, help)) = short(&s) {
+        // whose agent it is only the door can tell
+        return Some(if help { Code::Help(String::new()) } else { Code::Pair });
     }
     if crate::pals::parse(&s).is_some() {
         return Some(Code::Friend);
@@ -615,14 +710,21 @@ async fn serve(
     ev: UnboundedSender<Ev>,
 ) -> Result<(), String> {
     let ep = bind(o).await?;
-    let relay = o.relay && timeout(Duration::from_secs(12), ep.online()).await.is_ok();
+    let online = async { o.relay && timeout(Duration::from_secs(12), ep.online()).await.is_ok() };
+    let (relay, way) = tokio::join!(online, async { if o.relay { open().await } else { None } });
     let key = fresh();
     let url = ep.addr().relay_urls().next().map(|r| r.to_string()).unwrap_or_default();
     let short = url.strip_prefix(near.0).and_then(|u| u.strip_suffix(near.1)).map(str::to_owned);
     let addrs = if o.direct { doors(&ep) } else { vec![] };
     let invite = Invite { id: *ep.id().as_bytes(), key, relay: short.unwrap_or(url), addrs };
     let help = help.then(|| me.name.clone());
-    let code = invite.encode(help.as_deref());
+    let mut code = invite.encode(help.as_deref());
+    // closes the door when the session is over
+    let mut keeper = tokio::task::JoinSet::new();
+    if let Some((w, ep)) = way.filter(|_| relay) {
+        keeper.spawn(hand(ep, code));
+        code = spell(&w, help.is_some());
+    }
     *desk.base.lock().unwrap() = Some((invite, help));
     let _ = ev.send(Ev::Code { code, relay });
 
@@ -717,8 +819,9 @@ async fn serve(
 }
 
 pub fn join(me: Me, code: &str, o: Opts, ev: UnboundedSender<Ev>) -> Option<Link> {
-    let (i, _) = Invite::parse(code)?;
-    let a = i.addr()?;
+    if Invite::parse(code).is_none() {
+        short(code)?;
+    }
     let (tx, mut cmds) = unbounded_channel();
     // a guest only ever talks to the host
     let (say, out) = unbounded_channel();
@@ -729,20 +832,31 @@ pub fn join(me: Me, code: &str, o: Opts, ev: UnboundedSender<Ev>) -> Option<Link
             }
         }
     });
-    start(visit(me, i.key, a, o, out, ev.clone()), ev);
+    start(visit(me, code.into(), o, out, ev.clone()), ev);
     Some(Link { tx, desk: Default::default() })
 }
 
-async fn visit(
-    me: Me,
-    key: [u8; 16],
-    to: EndpointAddr,
-    o: Opts,
-    mut out: UnboundedReceiver<Body>,
-    ev: UnboundedSender<Ev>,
-) -> Result<(), String> {
-    let ep = bind(o).await?;
+async fn visit(me: Me, code: String, o: Opts, mut out: UnboundedReceiver<Body>, ev: UnboundedSender<Ev>) -> Result<(), String> {
     let mut carry = Carry::default();
+    let mut found = Invite::parse(&code);
+    if found.is_none() {
+        let look = find(&code, o);
+        tokio::pin!(look);
+        let long = loop {
+            tokio::select! {
+                l = &mut look => break l?,
+                b = out.recv() => match b {
+                    Some(b) => { carry.frame(b); }
+                    None => return Ok(()),
+                },
+            }
+        };
+        found = Invite::parse(&long);
+    }
+    let broken = "That invite code is broken. Ask for a new one.";
+    let i = found.ok_or(broken)?.0;
+    let (key, to) = (i.key, i.addr().ok_or(broken)?);
+    let ep = bind(o).await?;
     let (mut ever, mut tries) = (false, 0u32);
     loop {
         let hello =
@@ -824,6 +938,19 @@ mod tests {
         assert!(i.encode(None).len() < 100);
         assert!(["hello", "cd2-abc", "cdr2-abc"].iter().all(|c| read(c).is_none()));
         assert_eq!(read("cd1-abc"), Some(Code::Old));
+    }
+
+    #[test]
+    fn short_codes_forgive_typing() {
+        let w = *b"J38WQEHH2";
+        assert_eq!(spell(&w, false), "DUOBUG-J38WQ-EHH2");
+        for s in ["DUOBUG-J38WQ-EHH2", " duobug j38wq ehh2\n", "\"DuobugJ38WQEHH2\""] {
+            assert_eq!((short(s), read(s)), (Some((w, false)), Some(Code::Pair)), "{s}");
+        }
+        assert_eq!(short("remote-olu00-0000"), Some((*b"01V000000", true)));
+        assert_eq!(read(&spell(&w, true)), Some(Code::Help(String::new())));
+        assert!(["DUOBUG-J38WQ-EHH", "DUOBUG-J38WQ-EHH22", "J38WQ-EHH2"].iter().all(|s| read(s).is_none()));
+        assert_ne!(cut(&w).public(), cut(b"J38WQEHH3").public());
     }
 
     #[test]

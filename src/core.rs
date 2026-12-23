@@ -473,7 +473,7 @@ impl Engine {
             Do::Join(go, code) => {
                 self.begin(go, Phase::Joining, String::new(), false);
                 match net::read(&code) {
-                    None => self.fail("That is not a Duobug invite code. Copy the whole code, it starts with cd2-."),
+                    None => self.fail("That is not a Duobug invite code. Copy the whole code, it looks like DUOBUG-J38WQ-EHH2."),
                     Some(Code::Help(_)) => {
                         self.fail("This code lets a friend's agent work on your PC. Use it in the Remote tab.")
                     }
@@ -485,7 +485,7 @@ impl Engine {
                 let (dir, access) = (go.dir.clone(), go.access);
                 self.begin(go, Phase::Joining, String::new(), false);
                 match net::read(&code) {
-                    None => self.fail("That is not a Duobug invite code. Copy the whole code, it starts with cdr2-."),
+                    None => self.fail("That is not a Duobug invite code. Copy the whole code, it looks like REMOTE-J38WQ-EHH2."),
                     Some(Code::Pair) => {
                         self.fail("This code is for working together with your own agent. Use it in the Together tab.")
                     }

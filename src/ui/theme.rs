@@ -9,6 +9,8 @@ pub struct Pal {
     pub dark: bool,
     /// no motion, from the settings
     pub still: bool,
+    /// how much the agent may do: 0 it only reads, 1 it asks, 2 it works freely
+    pub heat: f32,
     /// around the page: title bar and sidebar
     pub shell: Color32,
     pub bg: Color32,
@@ -37,6 +39,7 @@ pub const fn hex(n: u32) -> Color32 {
 pub const night: Pal = Pal {
     dark: true,
     still: false,
+    heat: 1.0,
     shell: hex(0x131315),
     bg: hex(0x0a0a0b),
     panel: hex(0x161618),
@@ -60,6 +63,7 @@ pub const night: Pal = Pal {
 pub const day: Pal = Pal {
     dark: false,
     still: false,
+    heat: 1.0,
     shell: hex(0xf0f0f2),
     bg: hex(0xfcfcfd),
     panel: hex(0xffffff),
@@ -88,6 +92,7 @@ impl Pal {
         Self {
             dark: t < 0.5,
             still,
+            heat: 1.0,
             shell: f(a.shell, b.shell),
             bg: f(a.bg, b.bg),
             panel: f(a.panel, b.panel),
@@ -107,6 +112,37 @@ impl Pal {
             bad: f(a.bad, b.bad),
             bad_dim: f(a.bad_dim, b.bad_dim),
         }
+    }
+
+    /// Cooler while the agent only reads, warmer when it works freely.
+    pub fn heated(self, heat: f32) -> Self {
+        let (tone, k) = if heat < 1.0 { (hex(0x2f8fd8), 1.0 - heat) } else { (hex(0xff4a5c), heat - 1.0) };
+        let f = |c: Color32, much: f32| c.lerp_to_gamma(tone, much * k);
+        Self {
+            heat,
+            shell: f(self.shell, 0.055),
+            bg: f(self.bg, 0.022),
+            panel: f(self.panel, 0.04),
+            raised: f(self.raised, 0.09),
+            line: f(self.line, 0.17),
+            ..self
+        }
+    }
+
+    /// The one of three that fits how much the agent may do, or something between two of them.
+    pub fn by(&self, v: [f32; 3]) -> f32 {
+        let i = (self.heat as usize).min(1);
+        egui::lerp(v[i]..=v[i + 1], self.heat - i as f32)
+    }
+
+    pub fn hue(&self, v: [u32; 3]) -> Color32 {
+        let i = (self.heat as usize).min(1);
+        hex(v[i]).lerp_to_gamma(hex(v[i + 1]), self.heat - i as f32)
+    }
+
+    /// From 0 to 1 as the agent gets a free hand.
+    pub fn free(&self) -> f32 {
+        (self.heat - 1.0).max(0.0)
     }
 
     /// One of the two themes itself, for what is kept for longer than a frame.

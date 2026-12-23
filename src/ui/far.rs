@@ -3,11 +3,11 @@
 use eframe::egui::{self, Align, Frame, Layout, RichText, ScrollArea, Stroke, TextEdit, Ui, vec2};
 use egui_phosphor::regular as ic;
 
-use super::App;
 use super::motion::{arrive, grow};
 use super::parts::{Look, btn, btn_on, chip, column, composer, cut, edit, menu, pick, say};
 use super::setup::{self, Card};
 use super::theme::{Pal, bold, med, reg};
+use super::{App, mode};
 use crate::agent::{Access, Status};
 use crate::core::{Do, Go, Mood, Phase, Role, Talk};
 
@@ -114,6 +114,9 @@ impl App {
                     let b = btn_on(ui, p, Look::Main, "", "Create invite", why.is_none());
                     let hit = b.clicked();
                     self.eager = why.is_none() && b.hovered();
+                    if why.is_none() {
+                        mode::eager(ui, p, b.rect);
+                    }
                     if let Some(w) = why {
                         b.on_hover_text(w);
                     }
@@ -145,12 +148,12 @@ impl App {
 
     pub fn lead_menu(&mut self, ui: &mut Ui, p: &Pal) {
         let at = leads.iter().position(|l| l.0 == self.cfg.lead).unwrap_or(0);
-        let c = chip(ui, p, ic::LOCK_SIMPLE, leads[at].1, true);
+        let c = mode::button(ui, p, leads[at].0, leads[at].1);
         menu(ui, &c, |ui| {
-            for (a, name, hint) in leads {
-                if pick(ui, p, 450.0, name, hint, a == leads[at].0) {
-                    self.cfg.lead = a;
-                    self.core.act(Do::Access(a));
+            for one in leads {
+                if mode::choice(ui, p, 480.0, one, one.0 == leads[at].0) {
+                    self.cfg.lead = one.0;
+                    self.core.act(Do::Access(one.0));
                 }
             }
         });
@@ -169,12 +172,12 @@ impl App {
     }
 
     pub fn guest_menu(&mut self, ui: &mut Ui, p: &Pal) {
-        let c = chip(ui, p, ic::LOCK_SIMPLE, lets[self.cfg.guest as usize].1, true);
+        let c = mode::button(ui, p, self.cfg.guest, lets[self.cfg.guest as usize].1);
         menu(ui, &c, |ui| {
-            for (a, name, hint) in lets {
-                if pick(ui, p, 400.0, name, hint, a == self.cfg.guest) {
-                    self.cfg.guest = a;
-                    self.core.act(Do::Access(a));
+            for one in lets {
+                if mode::choice(ui, p, 430.0, one, one.0 == self.cfg.guest) {
+                    self.cfg.guest = one.0;
+                    self.core.act(Do::Access(one.0));
                 }
             }
         });

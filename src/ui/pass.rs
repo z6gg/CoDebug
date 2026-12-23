@@ -1,8 +1,6 @@
-//! The invite: a ticket with waves in it, and the code in the colours of the two agents.
+//! The invite: a ticket, and the code on it in the colours of the two agents.
 
-use eframe::egui::{
-    self, Align2, Color32, CursorIcon, Id, Rect, Sense, Shape, Stroke, Ui, WidgetInfo, accesskit::Role, pos2, vec2,
-};
+use eframe::egui::{self, Align2, Color32, CursorIcon, Id, Rect, Sense, Stroke, Ui, WidgetInfo, accesskit::Role, pos2, vec2};
 
 use super::App;
 use super::glow::ring;
@@ -10,7 +8,41 @@ use super::intro::soft;
 use super::motion::hop_from;
 use super::parts::{cut, mix};
 use super::theme::{Pal, bold, med, mono, reg};
-use super::tide::{along, glowing};
+use super::tide::along;
+
+/// Where the light that passes over a code is right now.
+fn sweep(ui: &Ui, p: &Pal) -> f32 {
+    if p.still {
+        return -1.0;
+    }
+    ui.ctx().request_repaint_after_secs(1.0 / 30.0);
+    (ui.input(|i| i.time) / 5.0).fract() as f32 * 2.2 - 0.6
+}
+
+fn ink(p: &Pal, u: f32, far: f32) -> Color32 {
+    let shine = soft(1.0 - (far * 5.0).abs());
+    if p.dark {
+        mix(along(p, u), Color32::WHITE, 0.42 + 0.45 * shine)
+    } else {
+        mix(along(p, u), Color32::BLACK, 0.34 - 0.2 * shine)
+    }
+}
+
+/// A short code, big enough to read out loud. `k` is how much of it is written.
+fn big(ui: &Ui, p: &Pal, r: Rect, code: &str, k: f32) {
+    let paint = ui.painter();
+    let n = code.len() as f32;
+    let step = (r.width() / n).min(23.0);
+    let left = r.center().x - step * n / 2.0;
+    let t = sweep(ui, p);
+    for (i, c) in code.chars().enumerate() {
+        let u = (i as f32 + 0.5) / n;
+        let seen = soft((k * 1.25 - u) / 0.25);
+        let c_ink = if c == '-' { p.faint } else { ink(p, u, u - t) };
+        let at = pos2(left + step * (i as f32 + 0.5), r.center().y + 8.0 * (1.0 - seen));
+        paint.text(at, Align2::CENTER_CENTER, c, mono(step * 1.42), c_ink.gamma_multiply(seen));
+    }
+}
 
 /// A code in groups of four, with the colours running through it. `k` is how much of it is written.
 /// A light passes over it now and then.
@@ -34,7 +66,7 @@ pub fn lit(ui: &Ui, p: &Pal, r: Rect, code: &str, size: f32, k: f32) {
     let rows = all.len().div_ceil(4).div_ceil(fits);
     let top = r.center().y - high * rows as f32 / 2.0 + high / 2.0;
     let wide = fits as f32 * group - gap;
-    let t = if p.still { -1.0 } else { (ui.input(|i| i.time) / 5.0).fract() as f32 * 2.2 - 0.6 };
+    let t = sweep(ui, p);
     for (n, c) in all.iter().enumerate() {
         let (g, i) = (n / 4, n % 4);
         let (row, col) = (g / fits, g % fits);
@@ -44,18 +76,8 @@ pub fn lit(ui: &Ui, p: &Pal, r: Rect, code: &str, size: f32, k: f32) {
         if seen <= 0.0 {
             continue;
         }
-        let base = along(glowing, u);
-        let shine = (1.0 - ((u + row as f32 * 0.08 - t) * 5.0).abs()).max(0.0);
-        let ink = if p.dark {
-            mix(base, Color32::WHITE, 0.42 + 0.45 * soft(shine))
-        } else {
-            mix(base, Color32::BLACK, 0.34 - 0.2 * soft(shine))
-        };
         let at = pos2(r.left() + x, top + row as f32 * high + 5.0 * (1.0 - seen));
-        paint.text(at, Align2::LEFT_CENTER, c, mono(size), ink.gamma_multiply(seen));
-    }
-    if !p.still {
-        ui.ctx().request_repaint_after_secs(1.0 / 30.0);
+        paint.text(at, Align2::LEFT_CENTER, c, mono(size), ink(p, u, u + row as f32 * 0.08 - t).gamma_multiply(seen));
     }
 }
 
@@ -66,13 +88,14 @@ impl App {
             let s = self.core.state.lock().unwrap();
             (s.task.clone(), s.role == crate::core::Role::Lead)
         };
-        let (r, res) = ui.allocate_exact_size(vec2(wide, 232.0), Sense::click());
+        // the long one only comes when the internet relay is out of reach
+        let short = code.len() < 24;
+        let (r, res) = ui.allocate_exact_size(vec2(wide, if short { 190.0 } else { 232.0 }), Sense::click());
         res.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Invite code, click to copy"));
         let k = hop_from(ui.ctx(), Id::unique(("code", code)), 0.0, 1.0, 1.1, p.still).clamp(0.0, 1.0);
         let paint = ui.painter().clone();
-        paint.rect_filled(r, 20, p.panel);
-        self.wave.go(ui.ctx(), (0.62, if p.dark { 0.75 } else { 0.55 }), p.still);
-        self.wave.draw(&paint, r, 20.0, p);
+        // the waves behind it shine through
+        paint.rect_filled(r, 20, p.panel.gamma_multiply(0.72));
         paint.rect_stroke(r, 20, Stroke::new(1.0, p.line), egui::StrokeKind::Inside);
 
         let left = r.left() + 26.0;
@@ -89,24 +112,18 @@ impl App {
         paint.text(pos2(x, r.top() + 45.0), Align2::LEFT_CENTER, head, reg(12.5), p.muted);
         cut(&paint, pos2(left, r.top() + 76.0), r.width() - 52.0, &task, med(14.0), p.text);
 
-        // where a ticket would be torn off
         let y = r.top() + 102.0;
-        let mut x = r.left() + 22.0;
-        while x < r.right() - 22.0 {
+        let mut x = left;
+        while x < r.right() - 26.0 {
             paint.line_segment([pos2(x, y), pos2(x + 6.0, y)], Stroke::new(1.0, p.muted.gamma_multiply(0.45)));
             x += 12.0;
         }
-        for x in [r.left(), r.right()] {
-            let side = if x == r.left() { x..=x + 12.0 } else { x - 12.0..=x };
-            let half = paint.with_clip_rect(
-                Rect::from_x_y_ranges(x - 1.0..=x + 1.0, y - 12.0..=y + 12.0)
-                    .union(Rect::from_x_y_ranges(side, y - 12.0..=y + 12.0)),
-            );
-            half.add(Shape::circle_filled(pos2(x, y), 9.0, p.bg));
-            half.circle_stroke(pos2(x, y), 9.0, Stroke::new(1.0, p.line));
-        }
         let spot = Rect::from_min_max(pos2(left, y + 12.0), pos2(r.right() - 26.0, r.bottom() - 14.0));
-        lit(ui, p, spot, code, 15.0, k);
+        if short {
+            big(ui, p, spot, code, k);
+        } else {
+            lit(ui, p, spot, code, 15.0, k);
+        }
 
         let flash = (1.0 - (now - self.copied) as f32 / 1.2).clamp(0.0, 1.0);
         ring(ui, p, r, 20.0, 0.55 * k + 0.6 * soft(flash));

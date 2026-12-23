@@ -2,12 +2,12 @@
 
 use std::f32::consts::TAU;
 
-use eframe::egui::{Context, Mesh, Painter, Rect, Shape, pos2};
+use eframe::egui::{Color32, Context, Mesh, Painter, Rect, Shape, pos2};
 
 use super::intro::tint;
 use super::motion::pull;
 use super::parts::mix;
-use super::theme::{Pal, hex};
+use super::theme::Pal;
 
 #[derive(Default)]
 pub struct Tide {
@@ -18,14 +18,32 @@ pub struct Tide {
     clock: f32,
 }
 
-/// The colours along the top of the waves, from yours to your friend's.
-pub const glowing: [u32; 5] = [0xff8a3c, 0xf0508c, 0xa03cf0, 0x5a5cff, 0x4a9aff];
+/// The colours along the top of the waves, from yours to your friend's. Each for an agent that
+/// only reads, asks, or works freely.
+const tops: [[u32; 3]; 5] = [
+    [0x58c8d8, 0xff8a3c, 0xffb02e],
+    [0x4aa8f0, 0xf0508c, 0xff5530],
+    [0x5a86ff, 0xa03cf0, 0xff2e86],
+    [0x5aa0ff, 0x5a5cff, 0x9a3cff],
+    [0x60c8e8, 0x4a9aff, 0x3f8cff],
+];
+const deeps: [[u32; 3]; 5] = [
+    [0x1f6a90, 0xd0266a, 0xe04a1a],
+    [0x2560b0, 0xa0289a, 0xd0206a],
+    [0x2a4ac0, 0x5a28d0, 0x9a1ec0],
+    [0x2a58c8, 0x3a2bd8, 0x4a2be0],
+    [0x2a80b0, 0x2b4bd8, 0x2a50e0],
+];
 
-/// A colour between the stops, from the left edge to the right one.
-pub fn along(stops: [u32; 5], u: f32) -> eframe::egui::Color32 {
+fn between(stops: &[[u32; 3]; 5], u: f32, p: &Pal) -> Color32 {
     let x = u.clamp(0.0, 1.0) * 4.0;
     let i = (x as usize).min(3);
-    mix(hex(stops[i]), hex(stops[i + 1]), x - i as f32)
+    mix(p.hue(stops[i]), p.hue(stops[i + 1]), x - i as f32)
+}
+
+/// The colour of the light, from the left edge to the right one.
+pub fn along(p: &Pal, u: f32) -> Color32 {
+    between(&tops, u, p)
 }
 
 /// Three sines that never line up the same way twice, about -1 to 1.
@@ -77,12 +95,12 @@ impl Tide {
             r.bottom() - bend + (bend * bend - d * d).max(0.0).sqrt()
         };
         let crest = |i: f32, u: f32| r.bottom() - high * (0.94 - 0.16 * i + 0.15 * wave(i, u, t));
-        let top = |u: f32| along(glowing, u);
-        let deep = |u: f32| along([0xd0266a, 0xa0289a, 0x5a28d0, 0x3a2bd8, 0x2b4bd8], u);
+        let top = |u: f32| along(p, u);
+        let deep = |u: f32| between(&deeps, u, p);
 
         let mut m = Mesh::default();
         // rows of (height, colour) for every column, joined into one sheet
-        let mut sheet = |rows: usize, at: &dyn Fn(f32, usize) -> (f32, eframe::egui::Color32)| {
+        let mut sheet = |rows: usize, at: &dyn Fn(f32, usize) -> (f32, Color32)| {
             let from = m.vertices.len() as u32;
             for x in &cols {
                 for q in 0..rows {

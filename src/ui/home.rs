@@ -3,13 +3,14 @@ use egui_phosphor::regular as ic;
 
 use super::glow::Glow;
 use super::intro::soft;
+use super::mode;
 use super::motion::{arrive, grow, swap};
 use super::parts::{Look, btn, btn_on, card, chip, column, composer, edit, menu, pick, say, shimmer, title};
 use super::theme::{Pal, bold, med, mono, reg};
 use super::{App, Relay};
 use crate::agent::{Access, Status, kinds};
 use crate::core::{Do, Phase};
-use crate::net::{self, Code};
+use crate::net::{self, Code, Opts};
 
 /// What the empty box suggests, one after the other.
 const ideas: [&str; 5] = [
@@ -114,6 +115,9 @@ impl App {
                     let b = btn_on(ui, p, Look::Main, "", "Start session", why.is_none());
                     let hit = b.clicked();
                     self.eager = why.is_none() && b.hovered();
+                    if why.is_none() {
+                        mode::eager(ui, p, b.rect);
+                    }
                     if let Some(w) = why {
                         b.on_hover_text(w);
                     }
@@ -189,25 +193,57 @@ impl App {
     }
 
     pub fn access_menu(&mut self, ui: &mut Ui, p: &Pal) {
-        let c = chip(ui, p, ic::LOCK_SIMPLE, access[self.cfg.access as usize].1, true);
+        let c = mode::button(ui, p, self.cfg.access, access[self.cfg.access as usize].1);
         menu(ui, &c, |ui| {
-            for (a, name, hint) in access {
-                if pick(ui, p, 450.0, name, hint, a == self.cfg.access) {
-                    self.cfg.access = a;
-                    self.core.act(Do::Access(a));
+            for one in access {
+                if mode::choice(ui, p, 480.0, one, one.0 == self.cfg.access) {
+                    self.cfg.access = one.0;
+                    self.core.act(Do::Access(one.0));
                 }
             }
         });
     }
 
+    /// Asks the PC behind a short code whose agent it is about.
+    fn look_up(&mut self) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (code, wake) = (self.code_in.clone(), self.wake.clone());
+        self.lost = None;
+        self.seek = Some((code.clone(), rx));
+        self.rt.spawn(async move {
+            let got = net::find(&code, Opts::default()).await;
+            let _ = tx.send(got);
+            wake();
+        });
+    }
+
     /// Takes any code. The code itself says what it is for.
     pub fn join_form(&mut self, ui: &mut Ui, p: &Pal) {
+        if let Some((asked, rx)) = &self.seek
+            && let Ok(got) = rx.try_recv()
+        {
+            // something else may have been typed since
+            let same = *asked == self.code_in;
+            self.seek = None;
+            match got {
+                Ok(long) if same => {
+                    if let Some(Code::Help(name)) = net::read(&long) {
+                        (self.cfg.remote, self.visit, self.code_in) = (true, Some(name), long);
+                    }
+                }
+                Err(e) if same => self.lost = Some((self.code_in.clone(), e)),
+                _ => {}
+            }
+        }
+        let busy = self.seek.as_ref().is_some_and(|s| s.0 == self.code_in);
+        let lost = self.lost.as_ref().filter(|l| l.0 == self.code_in).map(|l| l.1.clone());
         let far = self.cfg.remote;
         say(ui, if far { "Or let a friend's agent help you on this PC" } else { "Or join a friend" }, med(13.5), p.muted);
         let id = egui::Id::unique("code");
         let code = net::read(&self.code_in);
         let ok = code.is_some();
         let (word, why) = match code {
+            _ if busy => ("Looking", None),
             Some(Code::Help(_)) => ("Continue", None),
             Some(Code::Pair) if far => ("Go to Together", None),
             Some(Code::Friend) => ("Add friend", None),
@@ -226,12 +262,13 @@ impl App {
                     // a fixed height, or the row fills the page
                     ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), Layout::right_to_left(Align::Center), |ui| {
                         let look = if ok { Look::Main } else { Look::Plain };
-                        let hit = btn_on(ui, p, look, "", word, ok && why.is_none()).clicked();
+                        let hit = btn_on(ui, p, look, "", word, ok && !busy && why.is_none()).clicked();
                         let e = edit(TextEdit::singleline(&mut self.code_in), p, "Paste the invite code they sent you");
                         let r = ui.add(e.id(id).desired_width(f32::INFINITY));
                         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                        if hit || enter && ok && why.is_none() {
+                        if hit || enter && ok && !busy && why.is_none() {
                             match code {
+                                Some(Code::Help(name)) if name.is_empty() => self.look_up(),
                                 Some(Code::Help(name)) => (self.cfg.remote, self.visit) = (true, Some(name)),
                                 Some(Code::Pair) if far => self.cfg.remote = false,
                                 Some(Code::Friend) => {
@@ -250,6 +287,9 @@ impl App {
         });
         grow(ui, egui::Id::unique("join-err"), p.still, |ui| match why {
             _ if self.code_in.is_empty() => {}
+            _ if lost.is_some() => {
+                say(ui, lost.as_deref().unwrap_or_default(), reg(13.0), p.bad);
+            }
             _ if !ok => {
                 say(ui, "That is not a whole invite code yet.", reg(13.0), p.bad);
             }
@@ -356,9 +396,9 @@ impl App {
                     Phase::Inviting { code, relay } => {
                         title(ui, p, "Send this code to your friend");
                         let hint = if far {
-                            "They paste it into Duobug on their PC and choose what your agent may do there. They need no agent of their own."
+                            "They type or paste it into Duobug on their PC and choose what your agent may do there. They need no agent of their own."
                         } else {
-                            "They paste it into Duobug on their PC. More people can use the same code, and you let each of them in."
+                            "They type or paste it into Duobug on their PC. More people can use the same code, and you let each of them in."
                         };
                         say(ui, hint, reg(15.0), p.muted);
                         ui.add_space(14.0);
@@ -375,6 +415,15 @@ impl App {
                             if btn(ui, p, Look::Plain, ic::DOWNLOAD_SIMPLE, "Copy the app's link").on_hover_text("For a friend who doesn't have Duobug yet").clicked() {
                                 ui.ctx().copy_text("https://github.com/z6gg/Duobug/releases/latest".into());
                                 self.tell("Link copied", now);
+                            }
+                            let long = self.core.state.lock().unwrap().desk.as_ref().and_then(|d| d.long());
+                            if let Some(long) = long.filter(|l| l != code)
+                                && btn(ui, p, Look::Quiet, "", "Copy long code")
+                                    .on_hover_text("For a friend with an older Duobug, or when the short code doesn't work for them")
+                                    .clicked()
+                            {
+                                ui.ctx().copy_text(long);
+                                self.tell("Long code copied", now);
                             }
                             if btn(ui, p, Look::Quiet, "", "Cancel").clicked() {
                                 self.core.act(Do::Reset);

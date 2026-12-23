@@ -7,7 +7,7 @@ use eframe::egui::{Color32, Event, Id, Mesh, Pos2, Rect, Sense, Shape, Ui, Vec2,
 
 use super::intro::{soft, tint};
 use super::parts::mix;
-use super::theme::{Pal, hex};
+use super::theme::Pal;
 
 pub struct Glow {
     pub bend: f32,
@@ -29,11 +29,18 @@ struct Feel {
 }
 
 /// The colours in a circle: 0 and 1 are the same place.
-fn wheel(f: f32) -> Color32 {
-    const stops: [u32; 6] = [0xff9a52, 0xf0648c, 0xa066f2, 0x5a78ff, 0x4aa8ff, 0x9a6cf4];
+pub fn wheel(f: f32, p: &Pal) -> Color32 {
+    const stops: [[u32; 3]; 6] = [
+        [0x58d0d8, 0xff9a52, 0xffc247],
+        [0x4ab4f0, 0xf0648c, 0xff6a35],
+        [0x5a8cff, 0xa066f2, 0xff3a7c],
+        [0x6aa6ff, 0x5a78ff, 0xb048ff],
+        [0x4cc0e8, 0x4aa8ff, 0x4f86ff],
+        [0x6ad8c8, 0x9a6cf4, 0xff5f9e],
+    ];
     let x = f.rem_euclid(1.0) * 6.0;
     let i = x as usize % 6;
-    mix(hex(stops[i]), hex(stops[(i + 1) % 6]), soft(x.fract()))
+    mix(p.hue(stops[i]), p.hue(stops[(i + 1) % 6]), soft(x.fract()))
 }
 
 /// Points along a rounded box, each with the direction that leads away from it.
@@ -57,7 +64,7 @@ fn outline(r: Rect, bend: f32) -> Vec<(Pos2, Vec2)> {
 }
 
 /// A band along the outline: `rows` are distances from the edge, `c` colours a point at one of them.
-fn band(line: &[(Pos2, Vec2)], rows: &[f32], c: impl Fn(usize, f32) -> Color32) -> Shape {
+pub fn band(line: &[(Pos2, Vec2)], rows: &[f32], c: impl Fn(usize, f32) -> Color32) -> Shape {
     let mut m = Mesh::default();
     let (n, k) = (line.len() as u32, rows.len() as u32);
     for (i, (at, out)) in line.iter().enumerate() {
@@ -77,11 +84,16 @@ fn band(line: &[(Pos2, Vec2)], rows: &[f32], c: impl Fn(usize, f32) -> Color32) 
 
 /// The same light around something that is busy or waits for you, flowing by itself.
 pub fn ring(ui: &Ui, p: &Pal, r: Rect, bend: f32, k: f32) {
+    halo(ui, p, r, bend, k, 32.0);
+}
+
+/// Reaches `far` from the edge.
+pub fn halo(ui: &Ui, p: &Pal, r: Rect, bend: f32, k: f32, far: f32) {
     if k < 0.01 {
         return;
     }
     let t = if p.still { 0.0 } else { ui.input(|i| i.time) as f32 % 1000.0 };
-    if !p.still {
+    if !p.still && ui.input(|i| i.viewport().focused != Some(false)) {
         ui.ctx().request_repaint_after_secs(1.0 / 30.0);
     }
     let line = outline(r, bend);
@@ -90,15 +102,30 @@ pub fn ring(ui: &Ui, p: &Pal, r: Rect, bend: f32, k: f32) {
         .map(|(at, _)| {
             let to = *at - r.center();
             let turn = (to.y / r.height()).atan2(to.x / r.width()) / TAU;
-            (wheel(turn + t * 0.05), k * (0.62 + 0.38 * (turn * TAU * 2.0 - t * 1.3).sin()))
+            (wheel(turn + t * 0.05, p), k * (0.62 + 0.38 * (turn * TAU * 2.0 - t * 1.3).sin()))
         })
         .collect();
-    let far = 32.0;
     let rows = [0.0, 0.1, 0.22, 0.38, 0.6, 0.8, 1.0].map(|d| d * far);
     ui.painter().add(band(&line, &rows, |i, d| tint(seen[i].0, seen[i].1 * 0.42 * (1.0 - d / far).powf(2.6), p)));
     ui.painter().add(band(&line, &[-1.8, -1.1, -0.3, 0.4], |i, d| {
         if d < -1.5 || d > 0.0 { Color32::TRANSPARENT } else { seen[i].0.gamma_multiply((seen[i].1 * 0.95).min(1.0)) }
     }));
+}
+
+/// Small sparks that fly off the box while the agent has a free hand.
+fn sparks(ui: &Ui, p: &Pal, line: &[(Pos2, Vec2)]) {
+    let t = ui.input(|i| i.time) as f32 % 1000.0;
+    let rough = |x: f32| (x.sin() * 4375.85).rem_euclid(1.0);
+    for n in 0..26 {
+        let i = n as f32 + 1.0;
+        // each one starts somewhere else every time
+        let x = t * (0.2 + 0.2 * rough(i * 12.99)) + rough(i * 78.23);
+        let (life, spot) = (x.fract(), rough(i * 37.7 + x.floor() * 11.3));
+        let (at, out) = line[(spot * line.len() as f32) as usize % line.len()];
+        let at = at + out * (4.0 + 26.0 * life) + vec2(4.0 * (t * 2.0 + i).sin(), -18.0 * life * life);
+        let seen = (life * std::f32::consts::PI).sin() * p.free();
+        ui.painter().circle_filled(at, 0.9 + 0.8 * rough(i * 5.1), tint(wheel(spot + t * 0.05, p), 0.9 * seen, p));
+    }
 }
 
 impl Glow {
@@ -141,7 +168,7 @@ impl Glow {
             f.focus = (f.focus + if on { dt / 0.9 } else { -dt / 0.7 }).clamp(0.0, 1.0);
             f.heat *= (-dt * 1.4).exp();
             f.warm += (f.heat - f.warm) * near(5.0);
-            f.turn = (f.turn + dt * (0.03 + 0.02 * f.warm)).fract();
+            f.turn = (f.turn + dt * (0.03 + 0.02 * f.warm) * p.by([0.5, 1.0, 2.6])).fract();
         }
         ui.data_mut(|d| d.insert_temp(key, f));
         if !p.still {
@@ -149,25 +176,33 @@ impl Glow {
                 ui.ctx().request_repaint();
             } else if self.rest > 0.0 && awake {
                 // it drifts so slowly that a few frames are enough
-                ui.ctx().request_repaint_after_secs(0.05);
+                ui.ctx().request_repaint_after_secs(if p.free() > 0.0 { 1.0 / 30.0 } else { 0.05 });
             }
         }
+        // with a free hand two lights chase each other around the box
+        let chase = if p.still || self.rest == 0.0 { 0.0 } else { p.free() };
+        let lap = (ui.input(|i| i.time) * 0.22).fract() as f32;
 
         let line = outline(r, self.bend);
         let seen: Vec<(Color32, f32, f32)> = line
             .iter()
             .map(|(at, _)| {
                 let to = *at - r.center();
-                let c = wheel((to.y / r.height()).atan2(to.x / r.width()) / TAU + f.turn);
+                let turn = (to.y / r.height()).atan2(to.x / r.width()) / TAU;
+                let c = wheel(turn + f.turn, p);
+                let tail = |k: f32| (-(lap + k - turn).rem_euclid(1.0) * 15.0).exp();
+                let run = chase * tail(0.0).max(tail(0.5));
                 // the far side lights up a little later than where you clicked
                 let far = at.distance(f.from) / r.width();
                 let lit = soft(f.focus * 1.6 - far * 0.6);
                 let spot = f.hover * (-(at.distance(f.mouse) / 150.0).powi(2)).exp();
                 // at rest only a hint of it, and not evenly all around
-                let rest =
-                    self.rest * (0.75 + 0.25 * ((at.x - r.left()) / r.width() * TAU + f.turn * TAU * 2.0).sin()) * (1.0 - lit);
-                let halo = rest * 0.15 + lit * (0.38 + 0.12 * f.warm) + spot * 0.16;
-                let edge = rest * 0.26 + lit * 0.80 + spot * 0.70;
+                let rest = p.by([0.8, 1.0, 1.5])
+                    * self.rest
+                    * (0.75 + 0.25 * ((at.x - r.left()) / r.width() * TAU + f.turn * TAU * 2.0).sin())
+                    * (1.0 - lit);
+                let halo = rest * 0.15 + lit * (0.38 + 0.12 * f.warm) + spot * 0.16 + run * 0.24;
+                let edge = rest * 0.26 + lit * 0.80 + spot * 0.70 + run * 0.95;
                 (c, (halo * self.power).min(1.0), (edge * self.power).min(1.0))
             })
             .collect();
@@ -179,6 +214,9 @@ impl Glow {
             if d < -1.5 || d > 0.0 { Color32::TRANSPARENT } else { seen[i].0.gamma_multiply(seen[i].2) }
         });
         ui.painter().add(edge);
+        if chase > 0.0 {
+            sparks(ui, p, &line);
+        }
         out
     }
 }

@@ -286,10 +286,22 @@ fn state(app: &App, f: impl FnOnce(&mut State)) {
 #[test]
 fn screens() {
     shot("1-start", false, |_| {});
-    shot("2-invite", false, |a| {
-        state(a, |s| s.phase = Phase::Inviting { code: "cd2-".to_owned() + &"IL5k9QzXw7Rr2TnVb8Yp".repeat(5), relay: true })
+    shot("2-invite", false, |a| state(a, |s| s.phase = Phase::Inviting { code: "DUOBUG-J38WQ-EHH2".into(), relay: true }));
+    shot("2-invite-long", false, |a| {
+        state(a, |s| s.phase = Phase::Inviting { code: "cd2-".to_owned() + &"IL5k9QzXw7Rr2TnVb8Yp".repeat(5), relay: false })
     });
     for (light, name) in [(false, "dark"), (true, "light")] {
+        for (may, word) in [(Access::Read, "read"), (Access::Edit, "free")] {
+            shot(&format!("25-{word}-{name}"), light, |a| a.cfg.access = may);
+            shot(&format!("26-{word}-session-{name}"), light, |a| {
+                a.cfg.access = may;
+                state(a, |s| {
+                    live(s);
+                    s.asks.clear();
+                    s.mood = Mood::Working;
+                });
+            });
+        }
         shot(&format!("20-friends-{name}"), light, |a| {
             pals(a, false);
             a.pals.list.lock().unwrap().wishes = vec![Wish { card: card(0), name: "Mariam".into() }];
@@ -304,7 +316,7 @@ fn screens() {
             a.pals.list.lock().unwrap().sent.insert(card(1).id, Sent::There);
             state(a, |s| {
                 s.task = "Omar gets \"connection refused\" when joining my server".into();
-                s.phase = Phase::Inviting { code: "cd2-".to_owned() + &"IL5k9QzXw7Rr2TnVb8Yp".repeat(5), relay: true };
+                s.phase = Phase::Inviting { code: "DUOBUG-J38WQ-EHH2".into(), relay: true };
             });
         });
         shot(&format!("23-group-{name}"), light, |a| {
@@ -315,7 +327,7 @@ fn screens() {
             pals(a, false);
             state(a, |s| {
                 group(s);
-                s.code = Some("cd2-".to_owned() + &"IL5k9QzXw7Rr2TnVb8Yp".repeat(5));
+                s.code = Some("DUOBUG-J38WQ-EHH2".into());
             });
             a.asking = true;
         });
@@ -404,7 +416,7 @@ fn screens() {
     });
     shot("17-remote-invite", false, |a| {
         on(a);
-        state(a, |s| s.phase = Phase::Inviting { code: "cdr1-".to_owned() + &"IL5k9QzXw7Rr2TnVb8Yp".repeat(9), relay: true })
+        state(a, |s| s.phase = Phase::Inviting { code: "REMOTE-7KD2M-X4TP".into(), relay: true })
     });
     shot("8-settings", false, |a| a.tab = Tab::Settings);
     shot("8-settings-light", true, |a| a.tab = Tab::Settings);
@@ -558,9 +570,7 @@ fn travel() {
         for steps in [3, 3, 6, 16, 30] {
             snap(&mut h, steps);
         }
-        state(h.state(), |s| {
-            s.phase = Phase::Inviting { code: "cd2-".to_owned() + &"IL5k9QzXw7Rr2TnVb8Yp".repeat(5), relay: true }
-        });
+        state(h.state(), |s| s.phase = Phase::Inviting { code: "DUOBUG-J38WQ-EHH2".into(), relay: true });
         for steps in [4, 10, 40] {
             snap(&mut h, steps);
         }
@@ -587,5 +597,36 @@ fn travel() {
         }
         h.get_by_label("Not now").click();
         snap(&mut h, 3);
+    }
+}
+
+/// Giving the agent a free hand, frame by frame: one step is 0.05 s.
+#[test]
+fn modes() {
+    for (name, light) in [("27-dark", false), ("27-light", true)] {
+        let mut h = Harness::builder()
+            .with_size([1220.0, 800.0])
+            .with_step_dt(0.05)
+            .allow_missing_glyphs()
+            .wgpu()
+            .build_eframe(|cc| App::new(&cc.egui_ctx, Cfg { light, ready: true, ..Default::default() }, false));
+        *h.state_mut().status.lock().unwrap() = [Status::Ready, Status::SignIn, Status::Missing];
+        let mut n = 0;
+        let mut snap = |h: &mut Harness<App>, steps: usize| {
+            h.run_steps(steps);
+            n += 1;
+            std::fs::create_dir_all("shots").unwrap();
+            h.render().expect("render").save(format!("shots/{name}-{n:02}.png")).unwrap();
+        };
+        h.run_steps(20);
+        for (was, new) in [("Ask me", "Edit freely"), ("Edit freely", "Read only")] {
+            h.get_by_label(was).click();
+            snap(&mut h, 10);
+            h.get_by_label(new).click();
+            for steps in [3, 3, 4, 6, 10, 40] {
+                snap(&mut h, steps);
+            }
+        }
+        assert_eq!(h.state().cfg.access, Access::Read);
     }
 }

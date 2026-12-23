@@ -8,6 +8,7 @@ mod history;
 mod home;
 mod intro;
 mod logo;
+mod mode;
 mod motion;
 mod parts;
 mod pass;
@@ -26,10 +27,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align2, Frame, Key, Panel, Sense, Ui, ViewportCommand, vec2};
+use eframe::egui::{self, Align2, Color32, Frame, Key, Panel, Rect, Sense, Stroke, StrokeKind, Ui, ViewportCommand, vec2};
 use egui_phosphor::regular as ic;
 
-use crate::agent::{Kind, Status, What, kinds};
+use crate::agent::{Access, Kind, Status, What, kinds};
 use crate::core::{Core, Do, Go, Mood, Phase, Role, Sort};
 use crate::net::{self, Opts};
 use crate::notify;
@@ -101,6 +102,9 @@ pub struct App {
     pub changes: Arc<Mutex<Vec<Change>>>,
     pub run: Option<Job>,
     pub code_in: String,
+    /// a short code we are looking up, and the last one that led nowhere
+    seek: Option<(String, mpsc::Receiver<Result<String, String>>)>,
+    lost: Option<(String, String)>,
     /// the friend list, and whether it is switched on
     pub pals: Pals,
     reach: bool,
@@ -113,7 +117,7 @@ pub struct App {
     pub asking: bool,
     hosting: bool,
     gave: f64,
-    wave: tide::Tide,
+    mode: mode::Mode,
     /// whose agent is at the door, by the code we were given
     pub visit: Option<String>,
     pub words: String,
@@ -192,6 +196,8 @@ impl App {
             changes: Default::default(),
             run: None,
             code_in: String::new(),
+            seek: None,
+            lost: None,
             pals: Pals::off(),
             reach: false,
             shown: None,
@@ -200,7 +206,7 @@ impl App {
             asking: false,
             hosting: false,
             gave: -9.0,
-            wave: Default::default(),
+            mode: Default::default(),
             visit: None,
             words: String::new(),
             answer: String::new(),
@@ -276,7 +282,8 @@ impl App {
 
     fn pal(&self, ctx: &egui::Context) -> Pal {
         let t = motion::hop(ctx, egui::Id::unique("theme"), self.cfg.light as u8 as f32, 0.4, self.cfg.still);
-        Pal::between(t.clamp(0.0, 1.0), self.cfg.still)
+        let heat = motion::hop(ctx, egui::Id::unique("heat"), self.may() as u8 as f32, 0.7, self.cfg.still);
+        Pal::between(t.clamp(0.0, 1.0), self.cfg.still).heated(heat.clamp(0.0, 2.0))
     }
 
     pub fn agent_status(&self, k: Kind) -> Status {
@@ -424,14 +431,19 @@ impl App {
                 _ => s.mood,
             }
         };
+        let may = self.may();
+        // the more the agent may do, the more is going on
+        let k = [0.7, 1.0, 1.4][may as usize];
         match (self.tab, act) {
             _ if !self.cfg.waves => (0.0, 0.0),
-            (Tab::Session, 0) if self.eager => (0.12, 0.7),
-            (Tab::Session, 1) => (0.5, 1.0),
+            (_, 0 | 2) if may == Access::Edit && now - self.mode.at < 0.8 => (0.4, 1.2),
+            (Tab::Session, 0) if self.eager => (0.12 * k, 0.7 * k),
+            (Tab::Session, 0) if may == Access::Edit => (0.1, 0.5),
+            (Tab::Session, 1) => (0.56, 1.0),
             // a last swell when both are in, then it makes room for the words
             (Tab::Session, 2) if now - self.met_at < 1.1 => (0.72, 1.2),
             (Tab::Session, 2) if self.done_at.is_some_and(|t| now - t < 2.6) => (0.42, 0.9),
-            (Tab::Session, 2) if self.live() && mood == Mood::Working => (0.22, 0.5),
+            (Tab::Session, 2) if self.live() && mood == Mood::Working => (0.22 * k, 0.5 * k),
             (Tab::Files | Tab::Changes | Tab::Run, _) if self.folder().is_none() => (0.26, 0.6),
             (Tab::Changes, _) if self.changes.lock().unwrap().is_empty() => (0.26, 0.6),
             _ => (0.0, 0.0),
@@ -516,7 +528,7 @@ impl App {
     fn tick(&mut self, ctx: &egui::Context, now: f64) {
         let p = self.pal(ctx);
         // the text colour stands for how far the change of theme is
-        let look = p.text.r() as f32;
+        let look = p.text.r() as f32 + 1000.0 * p.heat;
         if self.styled != Some(look) {
             theme::style(ctx, &p);
             self.styled = Some(look);
@@ -648,7 +660,7 @@ impl App {
     }
 
     fn popups(&mut self, ctx: &egui::Context, p: &Pal, now: f64) {
-        let frame = Frame::new().fill(p.panel).stroke(egui::Stroke::new(1.0, p.line)).corner_radius(14).inner_margin(24);
+        let frame = Frame::new().fill(p.panel).stroke(Stroke::new(1.0, p.line)).corner_radius(14).inner_margin(24);
         if let Some(k) = self.consent {
             let (mut yes, mut no) = (false, false);
             let m = motion::dialog(ctx, "consent", frame, p.still, |ui| {
@@ -832,7 +844,29 @@ impl eframe::App for App {
         let entered = self.entered();
         let leave = soft(self.bye.unwrap_or(0.0) / intro::hide);
         let open = open * soft(span(entered, 0.05, 0.6)) * (1.0 - leave);
-        ui.painter().rect_filled(ui.max_rect(), 0, p.shell);
+        let all = ui.max_rect();
+        ui.painter().rect_filled(all, 0, p.shell);
+        // the page lies under the waves, so they can run across the whole window
+        let left = shell::side * open + 8.0 * (1.0 - open);
+        let page = Rect::from_min_max(all.min + vec2(left, shell::tall), all.max - vec2(8.0, 8.0));
+        ui.painter().rect(page, 12, p.bg, Stroke::new(1.0, p.line), StrokeKind::Inside);
+        let phase = self.core.state.lock().unwrap().phase.clone();
+        let act = match phase {
+            Phase::Idle => 0,
+            Phase::Opening | Phase::Joining | Phase::Knocking | Phase::Inviting { .. } => 1,
+            Phase::Live | Phase::Ended => 2,
+        };
+        // the waves of the intro fade out first, on top of the page
+        if self.intro.is_none() {
+            // at rest they only move while the app is in front
+            if act != 0 || ctx.input(|i| i.viewport().focused != Some(false)) {
+                self.tide.go(&ctx, self.swell(act, now), still);
+                if !still {
+                    self.tide.drift(ctx.input(|i| i.unstable_dt).min(0.05) * p.by([-0.4, 0.0, 1.0]));
+                }
+            }
+            self.tide.draw(ui.painter(), all, 0.0, &p);
+        }
         let bare = |p: Panel| p.resizable(false).show_separator_line(false).frame(Frame::NONE);
         bare(Panel::top("title").exact_size(shell::tall)).show(ui, |ui| self.title_bar(ui, &p, open.clamp(0.0, 1.0)));
         if open > 0.0 {
@@ -841,20 +875,14 @@ impl eframe::App for App {
                 let r = ui.max_rect();
                 ui.set_clip_rect(r);
                 let at = r.left_top() - vec2(shell::side * (1.0 - open), 0.0);
-                let r = egui::Rect::from_min_size(at, vec2(shell::side, r.height()));
+                let r = Rect::from_min_size(at, vec2(shell::side, r.height()));
                 let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(r));
                 self.sidebar(&mut inner, &p, now);
             });
         }
         let gap = egui::Margin { left: (8.0 * (1.0 - open)) as i8, right: 8, top: 0, bottom: 8 };
-        let page = Frame::new().fill(p.bg).stroke(egui::Stroke::new(1.0, p.line)).corner_radius(12).outer_margin(gap);
+        let page = Frame::new().stroke(Stroke::new(1.0, Color32::TRANSPARENT)).outer_margin(gap);
         egui::CentralPanel::no_frame().frame(page).show(ui, |ui| {
-            let phase = self.core.state.lock().unwrap().phase.clone();
-            let act = match phase {
-                Phase::Idle => 0,
-                Phase::Opening | Phase::Joining | Phase::Knocking | Phase::Inviting { .. } => 1,
-                Phase::Live | Phase::Ended => 2,
-            };
             let scene = match self.tab {
                 Tab::Session if act == 0 => (Tab::Session, 0, self.cfg.remote as usize + self.visit.is_some() as usize),
                 Tab::Session => (Tab::Session, act, 0),
@@ -866,11 +894,6 @@ impl eframe::App for App {
             }
             // the parts of the page come in once the intro is out of the way
             motion::opened(&ctx, self.tab_at + if self.intro.is_some() { 0.35 } else { 0.0 }, still);
-            // the waves of the intro fade out first, on top of the page
-            if self.intro.is_none() {
-                self.tide.go(&ctx, self.swell(act, now), still);
-                self.tide.draw(ui.painter(), ui.max_rect(), 11.0, &p);
-            }
 
             let rise = 26.0 * (1.0 - glide(span(entered, 0.1, 0.75))).max(leave);
             let seen = soft(span(entered, 0.1, 0.5)) * (1.0 - leave);
@@ -893,6 +916,7 @@ impl eframe::App for App {
         self.popups(&ctx, &p, now);
         self.invite_box(&ctx, &p, now);
         self.callers(&ctx, &p, now);
+        self.burst(&ctx, &p, now);
         motion::leftovers(&ctx, still);
         self.curtain(&ctx, &p);
         self.farewell(&ctx, &p, frame);
