@@ -104,7 +104,7 @@ fn items() -> Vec<Item> {
             true,
             Sort::Agent,
             "Claude",
-            "The server only listens on `127.0.0.1:7777`, so it refuses anything from outside this PC.\n\nCan you run this and send me the full output?\n```powershell\nTest-NetConnection 26.136.162.196 -Port 7777\n```",
+            "The server only listens on `127.0.0.1:7777`, so it refuses anything from outside this PC.\n\nCan you run this and send me the full output?\n```powershell\nTest-NetConnection 26.10.20.30 -Port 7777\n```",
             None,
         ),
         item(
@@ -229,6 +229,10 @@ fn shot(name: &str, light: bool, set: impl FnOnce(&mut App)) {
 }
 
 fn shot_after(name: &str, light: bool, click: Option<&str>, set: impl FnOnce(&mut App)) {
+    picture(&format!("shots/{name}.png"), 1.0, 12, light, click, set);
+}
+
+fn picture(to: &str, scale: f32, steps: usize, light: bool, click: Option<&str>, set: impl FnOnce(&mut App)) {
     let dir = std::env::temp_dir().join("game-server");
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::write(
@@ -249,13 +253,14 @@ fn shot_after(name: &str, light: bool, click: Option<&str>, set: impl FnOnce(&mu
     let mut h = Harness::builder()
         .with_size([1220.0, 800.0])
         .with_step_dt(0.1)
+        .with_pixels_per_point(scale)
         .allow_missing_glyphs()
         .wgpu()
         .build_eframe(|cc| App::new(&cc.egui_ctx, cfg, false));
     let app = h.state_mut();
     *app.status.lock().unwrap() = [Status::Ready, Status::SignIn, Status::Missing];
     *app.relay.lock().unwrap() = Relay::Ok(590);
-    app.ways = vec![("Radmin VPN", "26.136.162.196".parse().unwrap()), ("Tailscale", "100.71.122.33".parse().unwrap())];
+    app.ways = vec![("Radmin VPN", "26.10.20.30".parse().unwrap()), ("Tailscale", "100.100.20.30".parse().unwrap())];
     let old = |h: u64, task: &str| Log {
         at: now() - h * 3700,
         task: task.into(),
@@ -269,18 +274,31 @@ fn shot_after(name: &str, light: bool, click: Option<&str>, set: impl FnOnce(&mu
         old(75, "الصور مش بتظهر عند صاحبي"),
     ]);
     set(app);
-    h.run_steps(12);
+    h.run_steps(steps);
     if let Some(c) = click {
         h.get_by_label(c).click();
         h.run_steps(12);
     }
     let img = h.render().expect("render");
-    std::fs::create_dir_all("shots").unwrap();
-    img.save(format!("shots/{name}.png")).unwrap();
+    std::fs::create_dir_all(std::path::Path::new(to).parent().unwrap()).unwrap();
+    img.save(to).unwrap();
 }
 
 fn state(app: &App, f: impl FnOnce(&mut State)) {
     f(&mut app.core.state.lock().unwrap());
+}
+
+fn changed(a: &App) {
+    let d = std::env::temp_dir().join("cd-shot");
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("config.ts"), "export const config = {\n  port: 7777,\n  host: '127.0.0.1',\n  tickrate: 30,\n};\n")
+        .unwrap();
+    let s = duobug::snap::Snap::take(&d);
+    std::fs::write(d.join("config.ts"), "export const config = {\n  port: 7777,\n  host: '0.0.0.0',\n  tickrate: 30,\n};\n")
+        .unwrap();
+    std::fs::write(d.join("notes.md"), "The server has to listen on every address.\n").unwrap();
+    *a.changes.lock().unwrap() = s.changes();
+    std::fs::remove_dir_all(d).unwrap();
 }
 
 #[test]
@@ -347,19 +365,7 @@ fn screens() {
         })
     });
     shot("4-changes", false, |a| {
-        let d = std::env::temp_dir().join("cd-shot");
-        std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(
-            d.join("config.ts"),
-            "export const config = {\n  port: 7777,\n  host: '127.0.0.1',\n  tickrate: 30,\n};\n",
-        )
-        .unwrap();
-        let s = duobug::snap::Snap::take(&d);
-        std::fs::write(d.join("config.ts"), "export const config = {\n  port: 7777,\n  host: '0.0.0.0',\n  tickrate: 30,\n};\n")
-            .unwrap();
-        std::fs::write(d.join("notes.md"), "The server has to listen on every address.\n").unwrap();
-        *a.changes.lock().unwrap() = s.changes();
-        std::fs::remove_dir_all(d).unwrap();
+        changed(a);
         a.tab = Tab::Changes;
         state(a, live);
     });
@@ -642,4 +648,169 @@ fn modes() {
         }
         assert_eq!(h.state().cfg.access, Access::Read);
     }
+}
+
+fn speak(h: &mut Harness<App>, roll: &mut dyn FnMut(&mut Harness<App>, usize), text: &str) {
+    let words: Vec<&str> = text.split_inclusive(' ').collect();
+    for n in 1..=words.len() {
+        state(h.state(), |s| s.draft = words[..n].concat());
+        roll(h, 1);
+    }
+    state(h.state(), |s| {
+        s.draft.clear();
+        s.items.push(item(true, Sort::Agent, "Claude", text, None));
+        (s.sent, s.count) = (s.sent + 1, s.count + 1);
+    });
+}
+
+/// The clip and the pictures in the README, made by .github/workflows/film.yml.
+#[test]
+#[ignore]
+fn film() {
+    for (light, name) in [(false, "dark"), (true, "light")] {
+        let to = |what: &str| format!("film/{what}-{name}.png");
+        picture(&to("invite"), 2.0, 60, light, None, |a| {
+            pals(a, false);
+            state(a, |s| {
+                s.task = "Build a small racing game we can both play".into();
+                s.phase = Phase::Inviting { code: "DUOBUG-J38WQ-EHH2".into(), relay: true };
+            });
+        });
+        picture(&to("session"), 2.0, 40, light, None, |a| {
+            pals(a, false);
+            state(a, live);
+        });
+        picture(&to("group"), 2.0, 40, light, None, |a| {
+            pals(a, false);
+            state(a, group);
+        });
+        picture(&to("remote"), 2.0, 40, light, None, |a| {
+            a.cfg.remote = true;
+            a.cfg.share = a.cfg.dir.clone();
+            state(a, |s| far(s, Role::Guest));
+        });
+        picture(&to("changes"), 2.0, 40, light, None, |a| {
+            changed(a);
+            a.tab = Tab::Changes;
+            state(a, live);
+        });
+        picture(&to("friends"), 2.0, 40, light, None, |a| {
+            pals(a, false);
+            a.pals.list.lock().unwrap().wishes = vec![Wish { card: card(0), name: "Mariam".into() }];
+            a.tab = Tab::Friends;
+        });
+        picture(&to("home"), 2.0, 40, light, None, |a| {
+            a.cfg.access = Access::Edit;
+            a.cfg.task = "Build a small racing game we can both play".into();
+        });
+    }
+
+    let dir = std::env::temp_dir().join("racing-game");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all("film/frames").unwrap();
+    let cfg = Cfg { name: "Sara".into(), dir: dir.to_string_lossy().into(), ready: true, ..Default::default() };
+    let mut h = Harness::builder()
+        .with_size([1200.0, 750.0])
+        .with_step_dt(0.04)
+        .allow_missing_glyphs()
+        .wgpu()
+        .build_eframe(|cc| App::new(&cc.egui_ctx, cfg, false));
+    *h.state_mut().status.lock().unwrap() = [Status::Ready, Status::Ready, Status::Ready];
+    *h.state_mut().relay.lock().unwrap() = Relay::Ok(48);
+    h.state_mut().logs = Some(vec![]);
+    pals(h.state(), false);
+    let mut n = 0;
+    let mut roll = |h: &mut Harness<App>, frames: usize| {
+        for _ in 0..frames {
+            h.run_steps(1);
+            h.render().expect("render").save(format!("film/frames/{n:04}.png")).unwrap();
+            n += 1;
+        }
+    };
+    h.run_steps(40);
+    roll(&mut h, 12);
+    h.get_by_label("What to work on").click();
+    roll(&mut h, 10);
+    let task = "Build a small racing game we can both play";
+    for c in task.chars() {
+        h.event(egui::Event::Text(c.to_string()));
+        roll(&mut h, 1);
+    }
+    roll(&mut h, 12);
+    h.get_by_label("Start session").click();
+    roll(&mut h, 4);
+    state(h.state(), |s| (s.phase, s.task) = (Phase::Opening, task.into()));
+    roll(&mut h, 22);
+    state(h.state(), |s| s.phase = Phase::Inviting { code: "DUOBUG-J38WQ-EHH2".into(), relay: true });
+    roll(&mut h, 75);
+
+    let step = |name: &str, text: &str| item(true, Sort::Step, name, text, None);
+    let done = |h: &Harness<App>| state(h.state(), |s| s.items.last_mut().unwrap().ok = Some(true));
+    let moods = |h: &Harness<App>, mine: Mood, theirs: Mood| {
+        state(h.state(), |s| (s.mood, s.peers[0].mood) = (mine, theirs));
+    };
+    state(h.state(), |s| {
+        s.phase = Phase::Live;
+        (s.agent, s.up, s.cap, s.path) = ("Claude".into(), true, 40, Some(("Direct".into(), 32)));
+        s.peers =
+            vec![Peer { id: 1, name: "Omar".into(), agent: "Codex".into(), up: true, card: Some(card(1)), ..Default::default() }];
+        s.items = vec![item(true, Sort::Note, "", "Omar joined with Codex", None)];
+    });
+    moods(&h, Mood::Working, Mood::Idle);
+    roll(&mut h, 34);
+    state(h.state(), |s| s.items.push(step("Read a file", "src/main.ts")));
+    roll(&mut h, 14);
+    done(&h);
+    roll(&mut h, 6);
+    speak(
+        &mut h,
+        &mut roll,
+        "I will build the track and the physics. Codex, can you make the lobby, so both PCs can join the same race?",
+    );
+    moods(&h, Mood::Idle, Mood::Working);
+    roll(&mut h, 34);
+    state(h.state(), |s| {
+        let text = "On it. The lobby listens on port `7777` and sends every car's position 20 times a second.";
+        s.items.push(item(false, Sort::Agent, "Codex", text, None));
+        (s.got, s.count) = (s.got + 1, s.count + 1);
+    });
+    moods(&h, Mood::Working, Mood::Idle);
+    roll(&mut h, 34);
+    state(h.state(), |s| {
+        s.items.push(item(false, Sort::Human, "Omar", "add a night track please", None));
+        s.got += 1;
+    });
+    roll(&mut h, 26);
+    state(h.state(), |s| {
+        s.mood = Mood::Asking;
+        s.asks = vec![Ask {
+            id: "1".into(),
+            what: What::Edit,
+            title: "Edit a file".into(),
+            detail: "src/config.ts\n-   host: '127.0.0.1',\n+   host: '0.0.0.0',".into(),
+            inside: true,
+            keep: true,
+            why: String::new(),
+            warn: String::new(),
+            who: String::new(),
+        }];
+    });
+    roll(&mut h, 40);
+    h.get_by_label("Allow once").click();
+    roll(&mut h, 4);
+    // the core has heard of the answer by now
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    state(h.state(), |s| {
+        s.asks.clear();
+        s.items.push(item(true, Sort::Step, "Edit a file", "src/config.ts", Some(true)));
+    });
+    moods(&h, Mood::Working, Mood::Idle);
+    roll(&mut h, 16);
+    state(h.state(), |s| s.items.push(step("Run a command", "npm run dev -- --host")));
+    roll(&mut h, 24);
+    done(&h);
+    roll(&mut h, 6);
+    speak(&mut h, &mut roll, "It runs on both PCs, night track included. You two can race now.");
+    moods(&h, Mood::Solved, Mood::Solved);
+    roll(&mut h, 85);
 }

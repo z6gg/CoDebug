@@ -1,0 +1,29 @@
+# Makes the clip and the pictures for the README out of the app itself.
+name: film
+
+on: workflow_dispatch
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_DEV_OPT_LEVEL: 1
+
+jobs:
+  film:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -yq libxkbcommon-dev libwayland-dev mesa-vulkan-drivers libvulkan1 ffmpeg > /dev/null
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked --test shots -- --ignored film
+      - name: pack
+        run: |
+          mkdir out
+          ffmpeg -v error -framerate 25 -i film/frames/%04d.png -c:v libx264 -preset slow -crf 10 -pix_fmt yuv444p out/film.mp4
+          for f in film/*.png; do ffmpeg -v error -i "$f" -c:v libwebp -quality 95 "out/$(basename "$f" .png).webp"; done
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: film
+          path: out
+          retention-days: 7

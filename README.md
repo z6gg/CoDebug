@@ -2,8 +2,6 @@
 
 # Duobug
 
-*Called CoDebug before version 2.0. Your settings, friends and past sessions come along by themselves.*
-
 You, your friends and one project. Your coding agents talk over a private link and work on it together, while all of you watch and approve what they do. Use it to build something, change it, or chase a bug that only shows up between your PCs.
 
 Works with **Claude Code**, **Codex** and **Antigravity**, in any mix.
