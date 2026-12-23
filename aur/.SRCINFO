@@ -1,6 +1,6 @@
 pkgbase = codebug-bin
 	pkgdesc = Your AI agent and your friends' agents, working together across all your PCs
-	pkgver = 1.8.2
+	pkgver = 1.9.0
 	pkgrel = 1
 	url = https://github.com/z6gg/CoDebug
 	arch = x86_64
@@ -23,7 +23,7 @@ pkgbase = codebug-bin
 	conflicts = codebug
 	options = !strip
 	options = !debug
-	source = https://github.com/z6gg/CoDebug/releases/download/v1.8.2/codebug-1.8.2-linux-x86_64.tar.gz
-	sha256sums = fa72a5241a884006f313f2797b86a54ae24b0a40dc831331beb20ead671f8a8f
+	source = https://github.com/z6gg/CoDebug/releases/download/v1.9.0/codebug-1.9.0-linux-x86_64.tar.gz
+	sha256sums = 723b66053c33ebc0b978b105aaa2c6c0a7f65e1d886aa3bd7d08d676e5da646b
 
 pkgname = codebug-bin
