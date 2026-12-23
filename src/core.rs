@@ -1550,7 +1550,7 @@ How it works:
         }
         let full = self.go.as_ref().is_some_and(|g| g.access == Access::Full);
         let reach = if full { whole_pc } else { "You can only see and touch this PC, inside the current folder." };
-        let rules = if full { rules.replace("stay inside this folder, ", "") } else { rules.to_owned() };
+        let law = if full { rules.replace("stay inside this folder, ", "") } else { rules.to_owned() };
         if many {
             let all: Vec<String> = s.peers.iter().map(|p| format!("- {} on {}'s PC", p.agent, p.name)).collect();
             return format!(
@@ -1562,7 +1562,7 @@ The task: {}
 
 How it works:
 - The final message of each of your turns is delivered to all of them word for word. {turns}
-{rules}",
+{law}",
                 all.join("\n"),
                 s.task
             );
@@ -1575,7 +1575,7 @@ The task: {task}
 
 How it works:
 - The final message of each of your turns is delivered to the other agent word for word.
-{rules}",
+{law}",
             agent = p.agent,
             name = p.name,
             task = s.task,

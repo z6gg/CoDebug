@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
 use std::time::SystemTime;
 
 use eframe::egui::{
@@ -12,10 +13,11 @@ use eframe::egui::{
 };
 use egui_phosphor::regular as ic;
 
-use super::motion::{arrive, flow, swap};
-use super::parts::{Look, btn_on, mix, say};
+use super::motion::{arrive, dialog, flow, grow, swap};
+use super::parts::{Look, btn, btn_on, context, cut, entry, field, icon_btn, mix, rule, say};
 use super::theme::{Pal, bold, mono, reg};
 use super::{App, code};
+use crate::desktop;
 
 #[derive(Default)]
 pub struct Files {
@@ -26,6 +28,105 @@ pub struct Files {
     cur: Option<PathBuf>,
     err: Option<String>,
     at: f64,
+    /// where something new goes: the folder clicked last
+    near: Option<PathBuf>,
+    typing: Option<Typing>,
+    todo: Option<Act>,
+    /// about to be deleted, and what came of the last time
+    drop: Option<PathBuf>,
+    bin: Option<Receiver<(PathBuf, Result<(), String>)>>,
+    oops: Option<String>,
+}
+
+/// A name that is being typed right in the list.
+struct Typing {
+    job: Job,
+    text: String,
+    err: Option<String>,
+    fresh: bool,
+}
+
+#[derive(Clone, PartialEq)]
+enum Job {
+    File(PathBuf),
+    Folder(PathBuf),
+    Name(PathBuf),
+}
+
+/// What the menus of the list can do.
+enum Act {
+    Type(Job),
+    Twin(PathBuf),
+    Copy(PathBuf),
+    Show(PathBuf),
+    Drop(PathBuf),
+}
+
+/// What is wrong with a name.
+fn fits(name: &str) -> Result<(), String> {
+    let bad = |c: char| c.is_control() || c == '/' || cfg!(windows) && r#"<>:"|?*\"#.contains(c);
+    if name.is_empty() || name == "." || name == ".." {
+        return Err("Type a name first".into());
+    }
+    if let Some(c) = name.chars().find(|c| bad(*c)) {
+        return Err(format!("A name can't have {c} in it"));
+    }
+    if cfg!(windows) && name.ends_with(['.', ' ']) {
+        return Err("A name can't end with a dot or a space".into());
+    }
+    Ok(())
+}
+
+/// Does it, and says where the result is. New things may be in folders that are not there yet.
+fn make(job: &Job, text: &str) -> Result<PathBuf, String> {
+    let said = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => "Something with that name is already there".to_owned(),
+        _ => e.to_string(),
+    };
+    let taken = || Err("Something with that name is already there".to_owned());
+    let text = text.trim();
+    if let Job::Name(from) = job {
+        fits(text)?;
+        let to = from.with_file_name(text);
+        // on Windows a change of capitals finds the file itself
+        let same = cfg!(windows) && from.to_string_lossy().to_lowercase() == to.to_string_lossy().to_lowercase();
+        if to != *from {
+            if to.exists() && !same {
+                return taken();
+            }
+            std::fs::rename(from, &to).map_err(said)?;
+        }
+        return Ok(to);
+    }
+    let (Job::File(dir) | Job::Folder(dir) | Job::Name(dir)) = job;
+    let mut to = dir.clone();
+    for part in text.trim_end_matches(['/', '\\']).split(['/', '\\']) {
+        fits(part.trim())?;
+        to.push(part.trim());
+    }
+    if to.exists() {
+        return taken();
+    }
+    if matches!(job, Job::Folder(_)) {
+        std::fs::create_dir_all(&to).map_err(said)?;
+    } else {
+        std::fs::create_dir_all(to.parent().unwrap_or(dir)).map_err(said)?;
+        std::fs::File::create_new(&to).map_err(said)?;
+    }
+    Ok(to)
+}
+
+/// A copy next to it, with a name that is still free.
+fn double(p: &Path) -> Result<PathBuf, String> {
+    let stem = p.file_stem().unwrap_or_default().to_string_lossy();
+    let end = p.extension().map_or(String::new(), |e| format!(".{}", e.to_string_lossy()));
+    let name = |n: u32| match n {
+        1 => format!("{stem} copy{end}"),
+        n => format!("{stem} copy {n}{end}"),
+    };
+    let to = (1..).map(|n| p.with_file_name(name(n))).find(|f| !f.exists()).unwrap_or_default();
+    std::fs::copy(p, &to).map_err(|e| e.to_string())?;
+    Ok(to)
 }
 
 struct Buf {
@@ -132,8 +233,178 @@ impl Files {
         }
     }
 
+    /// Something has another path now.
+    fn moved(&mut self, from: &Path, to: &Path) {
+        let fix = |p: &Path| p.strip_prefix(from).ok().map(|rest| if rest.as_os_str().is_empty() { to.into() } else { to.join(rest) });
+        for old in self.bufs.keys().filter(|p| p.starts_with(from)).cloned().collect::<Vec<_>>() {
+            if let (Some(b), Some(new)) = (self.bufs.remove(&old), fix(&old)) {
+                self.bufs.insert(new, b);
+            }
+        }
+        self.open = self.open.iter().map(|p| fix(p).unwrap_or_else(|| p.clone())).collect();
+        for p in [&mut self.cur, &mut self.near].into_iter().flatten() {
+            *p = fix(p).unwrap_or_else(|| p.clone());
+        }
+    }
+
+    /// Something is not there any more.
+    fn forget(&mut self, gone: &Path) {
+        self.bufs.retain(|p, _| !p.starts_with(gone));
+        self.open.retain(|p| !p.starts_with(gone));
+        self.cur = self.cur.take().filter(|p| !p.starts_with(gone));
+        self.near = self.near.take().filter(|p| !p.starts_with(gone));
+    }
+
+    fn act(&mut self, ctx: &egui::Context, a: Act) {
+        self.oops = None;
+        match a {
+            Act::Type(job) => {
+                let text = match &job {
+                    Job::Name(p) => p.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                    Job::File(d) | Job::Folder(d) => {
+                        self.open.insert(d.clone());
+                        String::new()
+                    }
+                };
+                self.typing = Some(Typing { job, text, err: None, fresh: true });
+            }
+            Act::Twin(p) => match double(&p) {
+                Ok(new) => self.show_file(new),
+                Err(e) => self.oops = Some(format!("Could not copy it: {e}")),
+            },
+            Act::Copy(p) => ctx.copy_text(p.to_string_lossy().into_owned()),
+            Act::Show(p) => desktop::open(if p.is_dir() { &p } else { p.parent().unwrap_or(&p) }),
+            Act::Drop(p) => self.drop = Some(p),
+        }
+        self.seen.clear();
+    }
+
+    /// The box for a name. Enter or a click elsewhere takes it, Escape does not.
+    fn name_box(&mut self, ui: &mut Ui, p: &Pal, deep: usize) {
+        let Some(mut t) = self.typing.take() else { return };
+        let (mut done, mut enter) = (false, false);
+        let esc = ui.input(|i| i.key_pressed(Key::Escape));
+        ui.horizontal(|ui| {
+            ui.add_space(4.0 + deep as f32 * 14.0);
+            let hint = if matches!(t.job, Job::Folder(_)) { "Folder name" } else { "File name" };
+            let r = field(ui, p, "file-name", &mut t.text, hint, ui.available_width() - 4.0);
+            ui.ctx().accesskit_node_builder(r.id, |b| b.set_label("Name"));
+            if std::mem::take(&mut t.fresh) {
+                r.request_focus();
+            } else if r.lost_focus() {
+                (done, enter) = (true, ui.input(|i| i.key_pressed(Key::Enter)));
+            }
+            if r.changed() {
+                t.err = None;
+            }
+        });
+        if let Some(e) = &t.err {
+            say(ui, e, reg(12.5), p.bad);
+        }
+        if esc {
+            return;
+        }
+        if !done {
+            self.typing = Some(t);
+            return;
+        }
+        match make(&t.job, &t.text) {
+            Ok(new) => {
+                self.seen.clear();
+                match t.job {
+                    Job::Name(old) => self.moved(&old, &new),
+                    Job::File(_) => self.show_file(new),
+                    Job::Folder(_) => {
+                        self.open.extend(new.ancestors().map(PathBuf::from));
+                        self.near = Some(new);
+                    }
+                }
+            }
+            // a click elsewhere with nothing useful in it means never mind
+            Err(e) if enter => self.typing = Some(Typing { err: Some(e), fresh: true, ..t }),
+            Err(_) => {}
+        }
+    }
+
+    /// The menu of the right mouse button, on a file, a folder or the empty space below them.
+    fn choices(&mut self, ui: &mut Ui, p: &Pal, path: &Path, dir: bool, top: bool) {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        let home = if dir { path } else { path.parent().unwrap_or(path) };
+        let mut hit = None;
+        let mut one = |ui: &mut Ui, icon: &str, name: &str, a: Act| {
+            if entry(ui, p, icon, name, p.text) {
+                hit = Some(a);
+            }
+        };
+        one(ui, ic::FILE_PLUS, "New file", Act::Type(Job::File(home.into())));
+        one(ui, ic::FOLDER_PLUS, "New folder", Act::Type(Job::Folder(home.into())));
+        rule(ui, p);
+        if !top {
+            one(ui, ic::PENCIL_SIMPLE, "Rename", Act::Type(Job::Name(path.into())));
+            if !dir {
+                one(ui, ic::COPY_SIMPLE, "Duplicate", Act::Twin(path.into()));
+            }
+        }
+        one(ui, ic::COPY, "Copy path", Act::Copy(path.into()));
+        one(ui, ic::ARROW_SQUARE_OUT, "Show in file manager", Act::Show(path.into()));
+        if !top {
+            rule(ui, p);
+            if entry(ui, p, ic::TRASH, "Delete", p.bad) {
+                hit = Some(Act::Drop(path.into()));
+            }
+        }
+        self.todo = hit.or(self.todo.take());
+    }
+
+    fn drop_box(&mut self, ctx: &egui::Context, p: &Pal) {
+        if let Some((gone, got)) = self.bin.as_ref().and_then(|b| b.try_recv().ok()) {
+            self.bin = None;
+            self.seen.clear();
+            match got {
+                Ok(()) => self.forget(&gone),
+                Err(e) => self.oops = Some(e),
+            }
+        }
+        let Some(path) = self.drop.clone() else { return };
+        let frame = Frame::new().fill(p.panel).stroke(egui::Stroke::new(1.0, p.line)).corner_radius(14).inner_margin(24);
+        let (mut yes, mut no) = (false, false);
+        let m = dialog(ctx, "file-drop", frame, p.still, |ui| {
+            ui.set_width(400.0);
+            let what = if path.is_dir() { "folder" } else { "file" };
+            say(ui, &format!("Delete this {what}?"), bold(20.0), p.text);
+            let bin = if cfg!(windows) { "recycle bin" } else { "trash" };
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            say(ui, &format!("{name} goes to the {bin}, so you can still get it back."), reg(14.0), p.muted);
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                yes = btn(ui, p, Look::Bad, ic::TRASH, "Delete it").clicked();
+                no = btn(ui, p, Look::Quiet, "", "Keep it").clicked();
+            });
+        });
+        if yes {
+            let (tx, rx) = channel();
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let got = desktop::trash(&path);
+                let _ = tx.send((path, got));
+                ctx.request_repaint();
+            });
+            self.bin = Some(rx);
+        }
+        if yes || no || m.should_close() {
+            self.drop = None;
+        }
+    }
+
     fn tree(&mut self, ui: &mut Ui, p: &Pal, d: &Path, deep: usize, seen: f32) {
+        if self.typing.as_ref().is_some_and(|t| matches!(&t.job, Job::File(x) | Job::Folder(x) if x == d)) {
+            self.name_box(ui, p, deep);
+        }
         for (dir, path, name) in self.list(d) {
+            if self.typing.as_ref().is_some_and(|t| t.job == Job::Name(path.clone())) {
+                self.name_box(ui, p, deep);
+                continue;
+            }
             arrive(ui, |ui| self.row(ui, p, (dir, &path, &name), deep, seen));
             // an open folder unfolds, a closed one stays until it is folded away
             if dir {
@@ -167,7 +438,10 @@ impl Files {
             paint.circle_filled(pos2(r.right() - 10.0, r.center().y), 3.5, p.you);
         }
         res.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::TreeItem, true, on, name));
-        if res.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+        let res = res.on_hover_cursor(CursorIcon::PointingHand);
+        context(&res, |ui| self.choices(ui, p, path, dir, false));
+        if res.clicked() {
+            self.near = Some(if dir { path.clone() } else { path.parent().unwrap_or(path).into() });
             if !dir {
                 self.show_file(path.clone());
             } else if !self.open.remove(path) {
@@ -263,15 +537,82 @@ impl App {
             .show_separator_line(false)
             .frame(Frame::new().inner_margin(egui::Margin { left: 12, right: 8, top: 16, bottom: 8 }))
             .show(ui, |ui| {
-                say(ui, &root.file_name().unwrap_or_default().to_string_lossy(), bold(15.0), p.text);
+                let f = &mut self.files;
+                let near = f.near.clone().filter(|d| d.starts_with(&root) && d.is_dir()).unwrap_or_else(|| root.clone());
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let r = ui.available_rect_before_wrap();
+                    let name = root.file_name().unwrap_or_default().to_string_lossy();
+                    cut(ui.painter(), pos2(r.left(), r.top() + 16.0), r.width() - 102.0, &name, bold(15.0), p.text);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icon_btn(ui, p, ic::ARROW_SQUARE_OUT, "Open in file manager").clicked() {
+                            f.todo = Some(Act::Show(root.clone()));
+                        }
+                        if icon_btn(ui, p, ic::FOLDER_PLUS, "New folder").clicked() {
+                            f.todo = Some(Act::Type(Job::Folder(near.clone())));
+                        }
+                        if icon_btn(ui, p, ic::FILE_PLUS, "New file").clicked() {
+                            f.todo = Some(Act::Type(Job::File(near.clone())));
+                        }
+                    });
+                });
+                grow(ui, egui::Id::unique("files-oops"), p.still, |ui| {
+                    if let Some(e) = &f.oops {
+                        say(ui, e, reg(12.5), p.bad);
+                    }
+                });
                 ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    self.files.tree(ui, p, &root, 0, 1.0);
+                    f.tree(ui, p, &root, 0, 1.0);
+                    let left = (ui.clip_rect().bottom() - ui.cursor().top() - 4.0).max(40.0);
+                    let (_, rest) = ui.allocate_exact_size(vec2(ui.available_width(), left), Sense::click());
+                    context(&rest, |ui| f.choices(ui, p, &root, true, true));
+                    if rest.clicked() {
+                        f.near = None;
+                    }
                 });
+                if let Some(a) = f.todo.take() {
+                    f.act(ui.ctx(), a);
+                }
+                f.drop_box(ui.ctx(), p);
             });
         egui::CentralPanel::no_frame().frame(Frame::new().inner_margin(16)).show(ui, |ui| {
             let cur = self.files.cur.clone();
             swap(ui, egui::Id::unique("editor"), cur, 12.0, p.still, |ui| self.files.editor(ui, p));
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_things_in_a_folder() {
+        let dir = std::env::temp_dir().join(format!("duobug-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = make(&Job::File(dir.clone()), " src/deep/a.txt ").unwrap();
+        assert_eq!(file, dir.join("src").join("deep").join("a.txt"));
+        assert!(file.is_file() && make(&Job::File(dir.clone()), "src/deep/a.txt").is_err());
+        assert!(make(&Job::Folder(dir.clone()), "docs").unwrap().is_dir());
+        for bad in ["", "  ", "..", "../out", "a//b"] {
+            assert!(make(&Job::File(dir.clone()), bad).is_err(), "{bad:?}");
+        }
+        std::fs::write(&file, "hi").unwrap();
+        assert_eq!(double(&file).unwrap().file_name().unwrap(), "a copy.txt");
+        assert_eq!(double(&file).unwrap().file_name().unwrap(), "a copy 2.txt");
+        assert!(make(&Job::Name(file.clone()), "a copy.txt").is_err() && make(&Job::Name(file.clone()), "x/y").is_err());
+
+        let mut f = Files::default();
+        f.show_file(file.clone());
+        let src = dir.join("src");
+        let new = make(&Job::Name(src.clone()), "code").unwrap();
+        f.moved(&src, &new);
+        let now = new.join("deep").join("a.txt");
+        assert_eq!(f.cur.as_ref(), Some(&now));
+        assert!(f.bufs[&now].text == "hi" && f.open.contains(&new) && !f.open.contains(&src));
+        f.forget(&new);
+        assert!(f.cur.is_none() && f.bufs.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

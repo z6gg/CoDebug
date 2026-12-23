@@ -128,7 +128,7 @@ impl App {
         self.guest_list(ui, p);
     }
 
-    fn go_far(&self) -> Go {
+    pub fn go_far(&self) -> Go {
         let k = self.cfg.kind;
         Go {
             kind: k,

@@ -458,6 +458,34 @@ impl App {
         }
     }
 
+    /// A folder from any file manager, let go over the window.
+    fn dropped(&mut self, f: &Path, now: f64) {
+        let Some(dir) = (if f.is_dir() { Some(f) } else { f.parent() }) else { return };
+        if self.core.state.lock().unwrap().phase != Phase::Idle {
+            return self.tell("The folder can't change during a session", now);
+        }
+        if self.cfg.remote && self.visit.is_none() {
+            return self.tell("Your agent works on their PC, so there is no folder to pick here", now);
+        }
+        self.set_folder(dir.to_string_lossy().into_owned());
+        self.tell(&format!("Working in {}", dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy()), now);
+    }
+
+    /// Shown while files hang over the window.
+    fn catch(&self, ctx: &egui::Context, p: &Pal) {
+        let over = ctx.input(|i| !i.raw.hovered_files.is_empty());
+        let k = motion::hop(ctx, egui::Id::unique("catch"), over as u8 as f32, 0.2, p.still).clamp(0.0, 1.0);
+        if k > 0.0 {
+            let paint = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("catch")));
+            let r = ctx.viewport_rect();
+            paint.rect_filled(r, 0, p.bg.gamma_multiply(0.86 * k));
+            paint.rect_stroke(r.shrink(18.0), 18, Stroke::new(2.0, p.you.gamma_multiply(k)), StrokeKind::Inside);
+            let at = r.center();
+            paint.text(at - vec2(0.0, 26.0), Align2::CENTER_CENTER, ic::FOLDER_OPEN, reg(40.0), p.you.gamma_multiply(k));
+            paint.text(at + vec2(0.0, 18.0), Align2::CENTER_CENTER, "Drop a folder to work in it", med(16.0), p.text.gamma_multiply(k));
+        }
+    }
+
     fn choose_folder(&mut self) {
         let (tx, rx) = mpsc::channel();
         let (dir, wake) = (self.folder(), self.wake.clone());
@@ -606,6 +634,9 @@ impl App {
                 self.set_folder(d);
             }
             self.asked_dir = None;
+        }
+        if let Some(f) = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) {
+            self.dropped(&f, now);
         }
         // the first look at a folder is the state "Changes" compares with
         if self.probe
@@ -987,6 +1018,7 @@ impl eframe::App for App {
         self.popups(&ctx, &p, now);
         self.invite_box(&ctx, &p, now);
         self.callers(&ctx, &p, now);
+        self.catch(&ctx, &p);
         motion::leftovers(&ctx, still);
         self.curtain(&ctx, &p);
         self.farewell(&ctx, &p, frame);

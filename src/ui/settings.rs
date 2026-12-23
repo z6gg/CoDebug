@@ -5,7 +5,7 @@ use super::App;
 use super::motion::arrive;
 use super::parts::{Look, btn, column, field, number, say, seg, switch, title, toggle};
 use super::theme::{Pal, bold, med, reg};
-use crate::agent::{Access, Status, kinds};
+use crate::agent::{Status, kinds};
 use crate::core::Do;
 use crate::proc;
 

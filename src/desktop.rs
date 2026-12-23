@@ -1,0 +1,56 @@
+//! The user's own file manager and recycle bin.
+
+use std::path::Path;
+
+/// Shows a folder in whichever file manager the user has set up.
+pub fn open(dir: &Path) {
+    let dir = dir.to_owned();
+    // the shell may take a moment to find the right program
+    std::thread::spawn(move || show(&dir));
+}
+
+#[cfg(windows)]
+fn wide(p: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    // a list of files ends with two zeros
+    p.as_os_str().encode_wide().chain([0, 0]).collect()
+}
+
+#[cfg(windows)]
+fn show(dir: &Path) {
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    let (verb, dir) = (wide(Path::new("open")), wide(dir));
+    let none = std::ptr::null();
+    unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), dir.as_ptr(), none, none, SW_SHOWNORMAL) };
+}
+
+/// Moves it to the recycle bin.
+#[cfg(windows)]
+pub fn trash(p: &Path) -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::{
+        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW, SHFileOperationW,
+    };
+    let from = wide(p);
+    let mut op: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
+    op.wFunc = FO_DELETE;
+    op.pFrom = from.as_ptr();
+    op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16;
+    match unsafe { SHFileOperationW(&mut op) } {
+        0 if op.fAnyOperationsAborted == 0 => Ok(()),
+        n => Err(format!("Windows could not delete it (code {n}). It may be open in another program")),
+    }
+}
+
+#[cfg(not(windows))]
+fn show(dir: &Path) {
+    let _ = std::process::Command::new("xdg-open").arg(dir).status();
+}
+
+#[cfg(not(windows))]
+pub fn trash(p: &Path) -> Result<(), String> {
+    match std::process::Command::new("gio").arg("trash").arg(p).output() {
+        Ok(o) if o.status.success() => Ok(()),
+        Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_owned()),
+        Err(_) => Err("There is no trash on this system".into()),
+    }
+}
