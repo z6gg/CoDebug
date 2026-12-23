@@ -107,7 +107,7 @@ impl App {
             ui.horizontal(|ui| {
                 self.folder_chip(ui, p);
                 self.agent_menu(ui, p);
-                self.model_menu(ui, p, self.cfg.kind);
+                self.model_menu(ui, p, self.cfg.kind, 256.0);
                 self.access_menu(ui, p);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let b = btn_on(ui, p, Look::Main, "", "Start session", why.is_none());

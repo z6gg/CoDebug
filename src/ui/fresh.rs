@@ -150,7 +150,7 @@ impl App {
             say(ui, "What's new", bold(22.0), p.text);
             say(ui, &format!("Duobug {}", update::ours), reg(14.0), p.muted);
             ui.add_space(6.0);
-            let most = (ctx.viewport_rect().height() - 260.0).clamp(160.0, 460.0);
+            let most = (ctx.viewport_rect().height() - 260.0).clamp(160.0, 560.0);
             ScrollArea::vertical().max_height(most).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 list(ui, p, &update::news(update::log, ""));

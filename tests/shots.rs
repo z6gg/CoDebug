@@ -135,6 +135,7 @@ fn live(s: &mut State) {
         agent: "Codex".into(),
         mood: Mood::Working,
         up: true,
+        files: true,
         card: Some(card(1)),
         ..Default::default()
     }];
@@ -178,6 +179,7 @@ fn far(s: &mut State, role: Role) {
         mood: theirs,
         up: true,
         theirs: Some(Access::Ask),
+        files: true,
         ..Default::default()
     }];
     let note = if lead { "Omar let your agent in" } else { "Claude, the agent of Sara, can now work on this PC" };
@@ -423,7 +425,7 @@ fn screens() {
         on(a);
         state(a, |s| {
             far(s, Role::Guest);
-            s.items.truncate(6);
+            s.items.truncate(7);
             (s.asks[0].what, s.asks[0].detail) = (What::Question, "Do you see a window called Launcher in the taskbar?".into());
             s.asks[0].why = String::new();
         });
@@ -444,7 +446,6 @@ fn newer() {
         live(s);
         s.asks.clear();
         s.mood = Mood::Idle;
-        s.peers[0].files = true;
         let g = |ours, n, name: &str, files, size, done, step| Gift {
             who: "Omar".into(),
             many: files > 1,
@@ -514,6 +515,10 @@ fn newer() {
     });
     // the narrowest the window gets
     small("30-gifts-small", |a| state(a, gifts));
+    small("36-lead-small", |a| {
+        a.cfg.remote = true;
+        state(a, |s| far(s, Role::Lead));
+    });
     small("36-full-small", |a| a.cfg.access = Access::Full);
     menu("38-files-menu", "config.ts", |a| {
         a.tab = Tab::Files;
@@ -654,7 +659,7 @@ fn light() {
             h.render().expect("render").save(format!("shots/{name}-{n}.png")).unwrap();
         };
         snap(&mut h, 30);
-        let at = egui::pos2(800.0, 362.0);
+        let at = egui::pos2(915.0, 362.0);
         h.event(egui::Event::PointerMoved(at));
         snap(&mut h, 14);
         for pressed in [true, false] {

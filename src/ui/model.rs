@@ -43,7 +43,8 @@ impl App {
         self.models.lock().unwrap()[n].clone()
     }
 
-    pub fn model_menu(&mut self, ui: &mut Ui, p: &Pal, k: Kind) {
+    /// `rest` is the room that whatever comes after it needs.
+    pub fn model_menu(&mut self, ui: &mut Ui, p: &Pal, k: Kind, rest: f32) {
         let (n, was) = (k as usize, self.tune(k));
         let all = self.offers(k);
         let list = all.as_deref().unwrap_or_default();
@@ -55,6 +56,11 @@ impl App {
         };
         if !was.effort.is_empty() {
             name += &format!(", {}", word(&was.effort).to_lowercase());
+        }
+        let wide = |s: &str| ui.painter().layout_no_wrap(s.to_owned(), reg(13.0), p.text).size().x + 60.0 + rest;
+        if wide(&name) > ui.available_width() {
+            // only the icon is left when there is no room for the name
+            name.clear();
         }
         let c = chip(ui, p, ic::GAUGE, &name, true).on_hover_text("Model and effort");
         let mut new = was.clone();

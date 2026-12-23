@@ -315,6 +315,7 @@ impl App {
             }
             if let Some(m) = me {
                 ui.horizontal(|ui| {
+                    ui.set_min_height(34.0);
                     say(ui, "A friend with Duobug 2.1 or older needs the long one.", reg(13.0), p.faint);
                     if btn(ui, p, Look::Quiet, "", "Copy long code").clicked() {
                         ui.ctx().copy_text(pals::long(&m.id));

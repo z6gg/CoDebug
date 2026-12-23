@@ -108,7 +108,7 @@ impl App {
             }
             ui.horizontal(|ui| {
                 self.agent_menu(ui, p);
-                self.model_menu(ui, p, self.cfg.kind);
+                self.model_menu(ui, p, self.cfg.kind, 440.0);
                 self.lead_menu(ui, p);
                 self.talk_menu(ui, p);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

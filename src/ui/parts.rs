@@ -54,7 +54,8 @@ pub fn entry(ui: &mut Ui, p: &Pal, icon: &str, name: &str, ink: Color32) -> bool
 
 /// A thin line between two groups of a menu.
 pub fn rule(ui: &mut Ui, p: &Pal) {
-    let (r, _) = ui.allocate_exact_size(vec2(216.0, 9.0), Sense::hover());
+    // as wide as what is above it
+    let (r, _) = ui.allocate_exact_size(vec2(ui.min_rect().width().max(216.0), 9.0), Sense::hover());
     ui.painter().rect_filled(Rect::from_center_size(r.center(), vec2(r.width() - 12.0, 1.0)), 0, p.line);
 }
 

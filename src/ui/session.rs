@@ -460,7 +460,7 @@ impl App {
                 }
                 if !guest {
                     let k = self.core.state.lock().unwrap().kind;
-                    self.model_menu(ui, p, k);
+                    self.model_menu(ui, p, k, 90.0);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let full = !self.words.trim().is_empty();

@@ -23,13 +23,15 @@ fn count(g: &Gift) -> String {
 
 impl App {
     /// Who would get a file now, or why nobody can.
-    fn takers(&self) -> Result<String, String> {
+    fn takers(&self) -> Result<String, (String, &'static str)> {
         let s = self.core.state.lock().unwrap();
         let on: Vec<_> = s.peers.iter().filter(|p| p.up).collect();
         let can: Vec<&str> = on.iter().filter(|p| p.files).map(|p| p.name.as_str()).collect();
         match (on.is_empty(), can.is_empty()) {
-            (true, _) => Err("Your friend is not here right now".into()),
-            (_, true) => Err(format!("{} needs the newest Duobug for this", join(on.iter().map(|p| p.name.as_str())))),
+            (true, _) => Err(("Nobody is here yet".into(), "You can share once they are")),
+            (_, true) => {
+                Err((format!("{} can't get files yet", join(on.iter().map(|p| p.name.as_str()))), "It takes Duobug 2.2 or newer"))
+            }
             _ => Ok(join(can.into_iter())),
         }
     }
@@ -39,7 +41,7 @@ impl App {
         match self.takers() {
             Ok(_) if all.is_empty() => {}
             Ok(_) => self.core.act(Do::Give(all)),
-            Err(why) => self.tell(&why, now),
+            Err((why, more)) => self.tell(&format!("{why}. {more}"), now),
         }
     }
 
@@ -84,7 +86,7 @@ impl App {
         });
     }
 
-    fn drop_zone(&mut self, ui: &mut Ui, p: &Pal, to: &Result<String, String>) {
+    fn drop_zone(&mut self, ui: &mut Ui, p: &Pal, to: &Result<String, (String, &str)>) {
         let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 92.0), if to.is_ok() { Sense::click() } else { Sense::hover() });
         res.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, to.is_ok(), "Choose files to share"));
         let over = to.is_ok() && ui.input(|i| !i.raw.hovered_files.is_empty());
@@ -96,7 +98,7 @@ impl App {
         paint.text(at(28.0 - 2.0 * hot), mid, ic::UPLOAD_SIMPLE, reg(22.0), mix(p.muted, p.you, hot));
         let (head, sub) = match to {
             Ok(who) => ("Drop files or folders here".to_owned(), format!("{who} can accept or decline")),
-            Err(why) => (why.clone(), String::new()),
+            Err((why, more)) => (why.clone(), (*more).to_owned()),
         };
         let wide = r.width() - 16.0;
         for (y, s, font, ink) in [(54.0, head, med(13.0), if to.is_ok() { p.text } else { p.muted }), (72.0, sub, reg(12.0), p.faint)] {
@@ -112,10 +114,10 @@ impl App {
         }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            if btn(ui, p, Look::Plain, ic::FILE, "Add files").clicked() {
+            if btn(ui, p, Look::Plain, "", "Add files").clicked() {
                 self.choose_gift(false);
             }
-            if btn(ui, p, Look::Plain, ic::FOLDER, "Add folder").clicked() {
+            if btn(ui, p, Look::Plain, "", "Add folder").clicked() {
                 self.choose_gift(true);
             }
         });
