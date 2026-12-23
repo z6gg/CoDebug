@@ -381,7 +381,7 @@ impl App {
     fn alert(&mut self, ctx: &egui::Context) {
         let shared = self.core.state.clone();
         let st = shared.lock().unwrap();
-        let said = st.items.iter().filter(|i| !i.mine && i.sort == Sort::Human);
+        let mut said = st.items.iter().filter(|i| !i.mine && i.sort == Sort::Human);
         let (calls, wishes) = {
             let l = self.pals.list.lock().unwrap();
             (l.calls.clone(), l.wishes.clone())
