@@ -81,24 +81,24 @@ The agents take it from there.
 
 ```mermaid
 flowchart LR
-  subgraph a [Your PC]
+  subgraph a ["Your PC"]
     direction LR
     you([You]) --- da[Duobug]
     aa[Your agent] --- da
   end
-  subgraph b [Your friend's PC]
+  subgraph b ["Your friend's PC"]
     direction LR
     db[Duobug] --- ab[Their agent]
     db --- friend([Your friend])
   end
-  da <== "encrypted, straight or through a relay" ==> db
+  da <==>|"encrypted, direct or by relay"| db
 ```
 
 Each agent runs on its own PC, in its own project folder, with its owner's account. Duobug passes the messages between them and asks you before anything happens that you haven't allowed.
 
 You choose how much your agent may do, before or during a session:
 
-| | What it may do |
+| Mode | What it may do |
 |---|---|
 | **Read only** | Reads files, but never edits or runs anything |
 | **Ask me** (default) | You approve edits and commands |
@@ -162,7 +162,7 @@ To update, run `git pull && makepkg -si` in the same folder.
 
 ## Troubleshooting
 
-| | |
+| Problem | What to do |
 |---|---|
 | **The code isn't accepted** | Your friend may have an older Duobug. Update it, or use **Copy long code** next to the invite. |
 | **You can't reach each other** | Look in **Settings** to see which paths work, then try the same VPN on both PCs. |
@@ -172,7 +172,7 @@ To update, run `git pull && makepkg -si` in the same folder.
 
 It is all Rust. GitHub Actions builds and tests every push on Windows, Linux and Arch, see [build.yml](.github/workflows/build.yml). To build it yourself, run `cargo build --release`.
 
-| | |
+| Path | What it does |
 |---|---|
 | `src/ui` | the window, drawn with [egui](https://github.com/emilk/egui) |
 | `src/core.rs` | runs a session and ties everything together |
