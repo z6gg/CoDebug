@@ -1,7 +1,7 @@
 # Installs the program that GitHub Actions built for the release.
 # pkgver and the checksum are filled in by .github/aur.sh on every release.
 pkgname=duobug-bin
-pkgver=1.9.0
+pkgver=2.0.0
 pkgrel=1
 pkgdesc="Your AI agent and your friends' agents, working together across all your PCs"
 arch=('x86_64')
@@ -17,7 +17,7 @@ conflicts=('duobug' 'codebug')
 replaces=('codebug-bin')
 options=('!strip' '!debug')
 source=("$url/releases/download/v$pkgver/duobug-$pkgver-linux-x86_64.tar.gz")
-sha256sums=('723b66053c33ebc0b978b105aaa2c6c0a7f65e1d886aa3bd7d08d676e5da646b')
+sha256sums=('930348ef1545ed42b2aa1989e7eb9a6184cf881d2b2dcbb5e0f1efe4d315eaa6')
 
 package() {
   cd "duobug-$pkgver"
