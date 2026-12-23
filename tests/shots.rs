@@ -535,7 +535,7 @@ fn sized(name: &str, size: [f32; 2], right: Option<&str>, set: impl FnOnce(&mut 
         .build_eframe(|cc| App::new(&cc.egui_ctx, cfg, false));
     let app = h.state_mut();
     *app.status.lock().unwrap() = [Status::Ready, Status::Ready, Status::Ready];
-    let log = |n, task: &str| Log {
+    let log = |n: u64, task: &str| Log {
         at: now() - n * 4000,
         task: task.into(),
         peer: "Omar (Codex)".into(),

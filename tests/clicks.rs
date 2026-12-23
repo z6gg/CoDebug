@@ -295,7 +295,7 @@ fn files_are_made_and_renamed() {
     click(&mut h, "Duplicate");
     assert_eq!(std::fs::read_to_string(dir.join("a copy.txt")).unwrap(), "hi");
     h.run_steps(4);
-    h.get_by_label("a copy.txt").click_secondary();
+    h.get_by_role_and_label(egui::accesskit::Role::TreeItem, "a copy.txt").click_secondary();
     h.run_steps(4);
     click(&mut h, "Delete");
     h.run_steps(10);
