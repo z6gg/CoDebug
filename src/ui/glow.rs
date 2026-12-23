@@ -117,7 +117,8 @@ impl Glow {
         let hit = was.is_some_and(|f| ui.interact(f.r, id.with("box"), Sense::CLICK).clicked());
         // it may leave the part of the page the box is in, but not the page
         let page = ui.data(|d| d.get_temp(Id::unique("page-rect"))).unwrap_or(ui.clip_rect());
-        let back = ui.painter().with_clip_rect(page);
+        let mut back = ui.painter().clone();
+        back.set_clip_rect(page);
         let under = back.add(Shape::Noop);
         let (out, r) = add(ui);
         // only now, because the field lets go of the focus when the click was next to it
