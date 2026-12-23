@@ -66,7 +66,7 @@ impl Chat {
         });
         self.rim = out.content_size.y - out.inner;
         self.end = (out.content_size.y - out.inner_rect.height()).max(0.0);
-        let at = out.state.offset.y;
+        let at = out.state.offset().y;
         let up = at < from - 0.5;
         if up {
             self.stuck = self.end - at < 0.5;

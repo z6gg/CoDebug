@@ -31,6 +31,8 @@ pub enum Access {
     #[default]
     Ask,
     Edit,
+    /// anything on this PC, only for our own agent in Together
+    Full,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -112,7 +114,109 @@ impl Kind {
         }
     }
 
-    fn command(self, exe: &Path, model: &str, tools: Option<&Path>) -> Command {
+    /// Asks the agent which models it has. Starts no chat.
+    pub async fn models(self) -> Vec<Model> {
+        let Some(exe) = self.find() else { return vec![] };
+        let dir = crate::store::root().join("remote").join("empty");
+        let _ = std::fs::create_dir_all(&dir);
+        let mut c = self.command(&exe, &Tune::default(), None);
+        c.current_dir(&dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+        c.env_remove("CLAUDECODE").env_remove("CLAUDE_CODE_ENTRYPOINT");
+        proc::hide(&mut c);
+        let Ok(mut kid) = c.spawn() else { return vec![] };
+        let (Some(mut to), Some(from), pid) = (kid.stdin.take(), kid.stdout.take(), kid.id()) else { return vec![] };
+        let look = async {
+            let mut lines = BufReader::new(from).lines();
+            let mut say = self.hello();
+            loop {
+                for v in say.drain(..) {
+                    to.write_all(format!("{v}\n").as_bytes()).await.ok()?;
+                }
+                to.flush().await.ok()?;
+                let v: Value = serde_json::from_str(&lines.next_line().await.ok()??).unwrap_or_default();
+                if let Some(m) = self.offered(&v) {
+                    return Some(m);
+                }
+                if v["id"] == 1 && v["result"].is_object() {
+                    say = match self {
+                        Kind::Codex => {
+                            vec![json!({"method": "initialized"}), json!({"id": 2, "method": "model/list", "params": {}})]
+                        }
+                        _ => vec![json!({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params":
+                            {"cwd": dir.to_string_lossy(), "mcpServers": []}})],
+                    };
+                }
+            }
+        };
+        let got = tokio::time::timeout(Duration::from_secs(40), look).await;
+        proc::kill_tree(pid);
+        got.ok().flatten().unwrap_or_default()
+    }
+
+    /// The first words to an agent.
+    fn hello(self) -> Vec<Value> {
+        let me = json!({"name": "duobug", "title": "Duobug", "version": env!("CARGO_PKG_VERSION")});
+        vec![match self {
+            Kind::Claude => {
+                json!({"type": "control_request", "request_id": "open", "request": {"subtype": "initialize", "hooks": null}})
+            }
+            Kind::Codex => json!({"id": 1, "method": "initialize", "params": {"clientInfo": me}}),
+            Kind::Antigravity => json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "protocolVersion": 1,
+                "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
+                "clientInfo": me
+            }}),
+        }]
+    }
+
+    /// Reads the list out of its answer. The first one is what you get when you pick nothing.
+    fn offered(self, v: &Value) -> Option<Vec<Model>> {
+        let words = |v: &Value, key: &str| -> Vec<String> {
+            let word = |x: &Value| x.as_str().or(x[key].as_str()).map(str::to_owned);
+            v.as_array().into_iter().flatten().filter_map(word).collect()
+        };
+        let (mut first, mut out) = (Model::default(), vec![]);
+        match self {
+            Kind::Claude => {
+                for m in v["response"]["response"]["models"].as_array()? {
+                    let efforts = words(&m["supportedEffortLevels"], "");
+                    let about = txt(&m["description"]);
+                    if m["value"] == "default" {
+                        let name = about.split(" · ").next().unwrap_or_default().to_owned();
+                        first = Model { name, efforts, ..first };
+                    } else if m["overflow"] != true {
+                        out.push(Model { id: txt(&m["value"]), name: txt(&m["displayName"]), about, efforts });
+                    }
+                }
+            }
+            Kind::Codex if v["id"] == 2 => {
+                for m in v["result"]["data"].as_array()?.iter().filter(|m| m["hidden"] != true) {
+                    let efforts = words(&m["supportedReasoningEfforts"], "reasoningEffort");
+                    let one = Model { id: txt(&m["model"]), name: txt(&m["displayName"]), about: txt(&m["description"]), efforts };
+                    if m["isDefault"] == true {
+                        first = Model { id: String::new(), ..one.clone() };
+                    }
+                    out.push(one);
+                }
+            }
+            Kind::Antigravity if v["id"] == 2 => {
+                let m = &v["result"]["models"];
+                for x in m["availableModels"].as_array()? {
+                    let one =
+                        Model { id: txt(&x["modelId"]), name: txt(&x["name"]), about: txt(&x["description"]), efforts: vec![] };
+                    if x["modelId"] == m["currentModelId"] {
+                        first = Model { id: String::new(), ..one.clone() };
+                    }
+                    out.push(one);
+                }
+            }
+            _ => return None,
+        }
+        out.insert(0, first);
+        Some(out)
+    }
+
+    fn command(self, exe: &Path, tune: &Tune, tools: Option<&Path>) -> Command {
         let mut c = Command::new(exe);
         match self {
             Kind::Claude => {
@@ -127,25 +231,39 @@ impl Kind {
                     // people take their time to approve something
                     c.env("MCP_TOOL_TIMEOUT", "7200000").env("ENABLE_TOOL_SEARCH", "false");
                 }
-                if !model.is_empty() {
-                    c.args(["--model", model]);
+                if !tune.model.is_empty() {
+                    c.args(["--model", &tune.model]);
+                }
+                if !tune.effort.is_empty() {
+                    c.args(["--effort", &tune.effort]);
                 }
             }
+            // these two are told once they run
             Kind::Codex => {
-                if !model.is_empty() {
-                    c.arg("-c").arg(format!("model=\"{model}\""));
-                }
                 c.arg("app-server");
             }
             Kind::Antigravity => {
                 c.arg("acp");
-                if !model.is_empty() {
-                    c.args(["--model", model]);
-                }
             }
         }
         c
     }
+}
+
+/// Something the agent can run on, and how hard it can be told to think.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Model {
+    pub id: String,
+    pub name: String,
+    pub about: String,
+    pub efforts: Vec<String>,
+}
+
+/// The model and the effort you picked, empty for the agent's own choice.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Tune {
+    pub model: String,
+    pub effort: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -207,6 +325,9 @@ pub enum Cmd {
     Prompt(String),
     Answer(String, Reply),
     Stop,
+    Tune(Tune),
+    /// out of its sandbox, or back in
+    Full(bool),
 }
 
 pub struct Agent {
@@ -238,14 +359,14 @@ impl Agent {
         kind: Kind,
         exe: &Path,
         dir: &Path,
-        model: &str,
+        tune: &Tune,
         door: Option<&Door>,
         ev: UnboundedSender<Ev>,
     ) -> Result<Self, String> {
         let tools: Tools = door.map(|d| d.program());
         let desk = door.map(desk).transpose().map_err(|e| format!("Could not prepare the tools: {e}"))?;
         let dir = desk.as_ref().map_or(dir, |d| &d.0);
-        let mut c = kind.command(exe, model, desk.as_ref().map(|d| d.1.as_path()));
+        let mut c = kind.command(exe, tune, desk.as_ref().map(|d| d.1.as_path()));
         c.current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // a session started from inside another agent must not inherit its markers
         c.env_remove("CLAUDECODE").env_remove("CLAUDE_CODE_ENTRYPOINT");
@@ -255,8 +376,8 @@ impl Agent {
         let dir = dir.to_string_lossy().into_owned();
         let drv: Box<dyn Driver> = match kind {
             Kind::Claude => Box::new(Claude::new(dir)),
-            Kind::Codex => Box::new(Codex { tools, ..Codex::new(dir) }),
-            Kind::Antigravity => Box::new(Acp { tools, ..Acp::new(dir) }),
+            Kind::Codex => Box::new(Codex { tools, tune: tune.clone(), ..Codex::new(dir) }),
+            Kind::Antigravity => Box::new(Acp { tools, model: tune.model.clone(), ..Acp::new(dir) }),
         };
         tokio::spawn(run(kid, drv, rx, ev));
         Ok(Self { tx })
@@ -303,6 +424,8 @@ async fn run(mut kid: tokio::process::Child, mut drv: Box<dyn Driver>, mut rx: U
                 Some(Cmd::Prompt(t)) => drv.prompt(&t, &mut o),
                 Some(Cmd::Answer(id, r)) => drv.answer(&id, r, &mut o),
                 Some(Cmd::Stop) => drv.stop(&mut o),
+                Some(Cmd::Tune(t)) => drv.tune(t, &mut o),
+                Some(Cmd::Full(on)) => drv.full(on),
                 None => return proc::kill_tree(pid),
             },
         }
@@ -324,6 +447,9 @@ trait Driver: Send {
     fn prompt(&mut self, text: &str, o: &mut Turn);
     fn answer(&mut self, id: &str, r: Reply, o: &mut Turn);
     fn stop(&mut self, o: &mut Turn);
+    fn tune(&mut self, t: Tune, o: &mut Turn);
+    /// Only Codex has a sandbox of its own, the others ask and get their yes from us.
+    fn full(&mut self, _on: bool) {}
     fn line(&mut self, v: &Value, o: &mut Turn);
 }
 
@@ -391,8 +517,19 @@ impl Claude {
 
 impl Driver for Claude {
     fn open(&mut self, o: &mut Turn) {
-        o.send
-            .push(json!({"type": "control_request", "request_id": "open", "request": {"subtype": "initialize", "hooks": null}}));
+        o.send = Kind::Claude.hello();
+    }
+
+    fn tune(&mut self, t: Tune, o: &mut Turn) {
+        let model = if t.model.is_empty() { "default" } else { &t.model };
+        let effort = if t.effort.is_empty() { Value::Null } else { json!(t.effort) };
+        for r in [
+            json!({"subtype": "set_model", "model": model}),
+            json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": effort}}),
+        ] {
+            self.n += 1;
+            o.send.push(json!({"type": "control_request", "request_id": format!("tune{}", self.n), "request": r}));
+        }
     }
 
     fn prompt(&mut self, text: &str, o: &mut Turn) {
@@ -511,6 +648,11 @@ struct Codex {
     // file edits are described when they start, not when they ask
     edits: HashMap<String, (Vec<String>, String)>,
     last: String,
+    /// what you picked, and what it would use by itself
+    tune: Tune,
+    base: Tune,
+    /// set once you let it out of its sandbox, or back in
+    full: Option<bool>,
     n: u64,
 }
 
@@ -525,6 +667,9 @@ impl Codex {
             asks: HashMap::new(),
             edits: HashMap::new(),
             last: String::new(),
+            tune: Tune::default(),
+            base: Tune::default(),
+            full: None,
             n: 2,
         }
     }
@@ -571,8 +716,15 @@ impl Codex {
 
 impl Driver for Codex {
     fn open(&mut self, o: &mut Turn) {
-        o.send.push(json!({"id": 1, "method": "initialize", "params":
-            {"clientInfo": {"name": "duobug", "title": "Duobug", "version": env!("CARGO_PKG_VERSION")}}}));
+        o.send = Kind::Codex.hello();
+    }
+
+    fn tune(&mut self, t: Tune, _: &mut Turn) {
+        self.tune = t;
+    }
+
+    fn full(&mut self, on: bool) {
+        self.full = Some(on);
     }
 
     fn prompt(&mut self, text: &str, o: &mut Turn) {
@@ -580,7 +732,19 @@ impl Driver for Codex {
             return self.wait.push(text.into());
         }
         self.last.clear();
-        let p = json!({"threadId": self.thread, "input": [{"type": "text", "text": text}]});
+        let mut p = json!({"threadId": self.thread, "input": [{"type": "text", "text": text}]});
+        // each of these stays for the turns after it, so going back to the default is said as well
+        let own = self.tune.model.is_empty();
+        let model = if own { &self.base.model } else { &self.tune.model };
+        let effort = if own && self.tune.effort.is_empty() { &self.base.effort } else { &self.tune.effort };
+        for (k, v) in [("model", model), ("effort", effort)] {
+            if !v.is_empty() {
+                p[k] = json!(v);
+            }
+        }
+        if let Some(on) = self.full {
+            p["sandboxPolicy"] = json!({"type": if on { "dangerFullAccess" } else { "workspaceWrite" }});
+        }
         self.call("turn/start", p, o);
     }
 
@@ -626,7 +790,9 @@ impl Driver for Codex {
                 }
                 o.send.push(json!({"id": 2, "method": "thread/start", "params": p}));
             } else if v["id"] == 2 {
-                self.thread = txt(&v["result"]["thread"]["id"]);
+                let r = &v["result"];
+                self.thread = txt(&r["thread"]["id"]);
+                self.base = Tune { model: txt(&r["model"]), effort: txt(&r["reasoningEffort"]) };
                 for t in std::mem::take(&mut self.wait) {
                     self.prompt(&t, o);
                 }
@@ -725,6 +891,9 @@ struct Acp {
     session: String,
     wait: Vec<String>,
     asks: HashMap<String, (Value, Value, String)>,
+    /// the model you picked, and the one it starts with
+    model: String,
+    base: String,
     always: HashSet<String>,
     text: String,
     turn: u64,
@@ -739,6 +908,8 @@ impl Acp {
             session: String::new(),
             wait: vec![],
             asks: HashMap::new(),
+            model: String::new(),
+            base: String::new(),
             always: HashSet::new(),
             text: String::new(),
             turn: 0,
@@ -799,11 +970,16 @@ impl Acp {
 
 impl Driver for Acp {
     fn open(&mut self, o: &mut Turn) {
-        o.send.push(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-            "protocolVersion": 1,
-            "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
-            "clientInfo": {"name": "duobug", "title": "Duobug", "version": env!("CARGO_PKG_VERSION")}
-        }}));
+        o.send = Kind::Antigravity.hello();
+    }
+
+    fn tune(&mut self, t: Tune, o: &mut Turn) {
+        self.model = t.model;
+        let id = if self.model.is_empty() { &self.base } else { &self.model };
+        if !self.session.is_empty() && !id.is_empty() {
+            let p = json!({"sessionId": self.session, "modelId": id});
+            self.call("session/set_model", p, o);
+        }
     }
 
     fn prompt(&mut self, text: &str, o: &mut Turn) {
@@ -864,6 +1040,10 @@ impl Driver for Acp {
                 self.session = txt(&r["sessionId"]);
                 let p = json!({"sessionId": self.session, "modeId": "default"});
                 self.call("session/set_mode", p, o);
+                self.base = txt(&r["models"]["currentModelId"]);
+                if !self.model.is_empty() {
+                    self.tune(Tune { model: self.model.clone(), ..Default::default() }, o);
+                }
                 for t in std::mem::take(&mut self.wait) {
                     self.prompt(&t, o);
                 }
@@ -965,6 +1145,42 @@ mod tests {
         let r = &o.send[0]["response"]["response"];
         assert_eq!(r["updatedPermissions"][0]["destination"], "session");
         assert_eq!(r["updatedInput"]["command"], "npm test");
+    }
+
+    #[test]
+    fn models_come_from_the_agent() {
+        let v = json!({"response": {"response": {"models": [
+            {"value": "default", "displayName": "Default (recommended)", "description": "Opus 5.6 · For complex work", "supportedEffortLevels": ["low", "max"]},
+            {"value": "haiku", "displayName": "Haiku 5.5", "description": "Fastest", "supportedEffortLevels": ["low"]},
+            {"value": "old", "displayName": "Old", "overflow": true}]}}});
+        let m = Kind::Claude.offered(&v).unwrap();
+        assert_eq!(m.iter().map(|m| (m.id.as_str(), m.name.as_str())).collect::<Vec<_>>(), [("", "Opus 5.6"), ("haiku", "Haiku 5.5")]);
+        assert_eq!(m[0].efforts, ["low", "max"]);
+        let v = json!({"id": 2, "result": {"data": [{"model": "gpt-6-luna", "displayName": "GPT-6-Luna", "isDefault": true,
+            "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "high"}]}]}});
+        let m = Kind::Codex.offered(&v).unwrap();
+        assert_eq!((m.len(), m[0].id.as_str(), m[1].id.as_str()), (2, "", "gpt-6-luna"));
+        assert_eq!(m[1].efforts, ["low", "high"]);
+        let v = json!({"id": 2, "result": {"models": {"availableModels": [{"modelId": "m-low", "name": "M (Low)"}], "currentModelId": "m-low"}}});
+        assert_eq!(Kind::Antigravity.offered(&v).unwrap()[0].name, "M (Low)");
+        assert_eq!(Kind::Claude.offered(&json!({"type": "system"})), None);
+    }
+
+    #[test]
+    fn codex_goes_back_to_its_own_model() {
+        let (mut c, mut o) = (Codex::new("/p".into()), Turn::default());
+        c.line(&json!({"id": 2, "result": {"thread": {"id": "t"}, "model": "base", "reasoningEffort": "medium"}}), &mut o);
+        c.tune(Tune { model: "big".into(), effort: "high".into() }, &mut o);
+        c.full(true);
+        c.prompt("one", &mut o);
+        c.tune(Tune::default(), &mut o);
+        c.full(false);
+        c.prompt("two", &mut o);
+        let said = |n: usize, k: &str| o.send[n]["params"][k].clone();
+        assert_eq!((said(0, "model"), said(0, "effort")), (json!("big"), json!("high")));
+        assert_eq!(said(0, "sandboxPolicy")["type"], "dangerFullAccess");
+        assert_eq!((said(1, "model"), said(1, "effort")), (json!("base"), json!("medium")));
+        assert_eq!(said(1, "sandboxPolicy")["type"], "workspaceWrite");
     }
 
     #[test]

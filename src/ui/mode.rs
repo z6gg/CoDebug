@@ -11,11 +11,14 @@ use crate::agent::Access;
 use crate::core::{Phase, Role};
 
 fn pic(a: Access) -> &'static str {
-    [ic::EYE, ic::SHIELD_CHECK, ic::LIGHTNING][a as usize]
+    [ic::EYE, ic::SHIELD_CHECK, ic::LIGHTNING, ic::SHIELD_WARNING][a as usize]
 }
 
 /// The button that says what the agent may do.
 pub fn button(ui: &mut Ui, p: &Pal, a: Access, label: &str) -> Response {
+    if a == Access::Full {
+        return chip_in(ui, p, pic(a), label, true, Some(&|u| mix(p.bad, p.you, u)));
+    }
     if a != Access::Edit {
         return chip_in(ui, p, pic(a), label, true, None);
     }
@@ -25,7 +28,7 @@ pub fn button(ui: &mut Ui, p: &Pal, a: Access, label: &str) -> Response {
 
 /// One of the choices in its menu.
 pub fn choice(ui: &mut Ui, p: &Pal, wide: f32, (a, name, hint): (Access, &str, &str), on: bool) -> bool {
-    pick_in(ui, p, wide, Some((pic(a), [p.friend, p.muted, p.you][a as usize])), name, hint, on)
+    pick_in(ui, p, wide, Some((pic(a), [p.friend, p.muted, p.you, p.bad][a as usize])), name, hint, on)
 }
 
 impl App {

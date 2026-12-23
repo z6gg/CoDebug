@@ -422,7 +422,7 @@ fn files(dir: &Path, access: Access, act: Act) -> Result<String, String> {
             let may = match access {
                 Access::Read => "You may only look at files in the folder. Changes and commands are refused.",
                 Access::Ask => "You may look around the folder. The person there approves every change and command.",
-                Access::Edit => {
+                Access::Edit | Access::Full => {
                     "You may change files in the folder and run commands. Risky ones wait for a yes from the person there."
                 }
             };

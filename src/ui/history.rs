@@ -6,13 +6,16 @@ use super::parts::{self, Look, btn, entry, field, rule, say};
 use super::text;
 use super::theme::{Pal, bold, reg};
 use super::{App, Tab};
-use crate::core::{Do, Phase, Sort};
+use crate::agent::Status;
+use crate::core::{Do, Go, Phase, Role, Sort, join};
+use crate::pals::Friend;
 use crate::store::{self, Log};
 
 /// What the menu of a past session can do.
 #[derive(Clone, Copy)]
 pub enum Deed {
     Open,
+    Go,
     Again,
     Name,
     Pin,
@@ -29,13 +32,14 @@ pub fn deeds(ui: &mut Ui, p: &Pal, l: &Log, free: bool) -> Option<Deed> {
     let mut hit = None;
     for (icon, name, d) in [
         (ic::CHAT_CIRCLE_DOTS, "Open", Deed::Open),
+        (ic::PLAY, "Continue", Deed::Go),
         (ic::ARROW_COUNTER_CLOCKWISE, "Use this task again", Deed::Again),
         (ic::PENCIL_SIMPLE, "Rename", Deed::Name),
         (pin.0, pin.1, Deed::Pin),
         (ic::COPY, "Copy as text", Deed::Copy),
         (ic::FLOPPY_DISK, "Save as a file", Deed::Save),
     ] {
-        if matches!(d, Deed::Again) && !free {
+        if matches!(d, Deed::Go | Deed::Again) && !free {
             continue;
         }
         if matches!(d, Deed::Name | Deed::Copy) {
@@ -67,6 +71,7 @@ impl App {
         let Some(l) = self.logs.iter().flatten().nth(n).cloned() else { return };
         match d {
             Deed::Open => (self.log_at, self.tab, self.tab_at) = (n, Tab::History, now),
+            Deed::Go => self.again(&l, now),
             Deed::Again => {
                 if self.core.state.lock().unwrap().phase == Phase::Ended {
                     self.core.act(Do::Reset);
@@ -95,6 +100,72 @@ impl App {
                 });
             }
             Deed::Drop => self.dropping = Some(l.at),
+        }
+    }
+
+    /// Which of the people in it are friends, so they can get a message.
+    fn known(&self, l: &Log) -> Vec<String> {
+        let (all, list) = (l.others(), self.pals.list.lock().unwrap());
+        let was = |f: &&Friend| all.iter().any(|w| if w.id.is_empty() { w.name == f.name } else { w.id == f.id });
+        list.friends.iter().filter(was).map(|f| f.id.clone()).collect()
+    }
+
+    fn online(&self, ids: &[String]) -> bool {
+        self.pals.list.lock().unwrap().friends.iter().any(|f| f.on && ids.contains(&f.id))
+    }
+
+    /// Goes on with a past session. What needs nobody else works at once, the others get an invite
+    /// now or when they come online.
+    pub fn again(&mut self, l: &Log, now: f64) {
+        if !matches!(self.core.state.lock().unwrap().phase, Phase::Idle | Phase::Ended) {
+            return self.tell("End this session first", now);
+        }
+        let (ids, role) = (self.known(l), l.role());
+        let who = join(l.others().iter().map(|w| w.name.as_str()));
+        if role == Role::Guest {
+            let Some(id) = ids.first() else {
+                return self.tell(&format!("Only {who} can open this again, and you are not friends here yet"), now);
+            };
+            if !self.online(&ids) {
+                self.tell(&format!("{who} is offline. They get a message as soon as they are online"), now);
+            }
+            self.wants.retain(|w| w.0 != *id);
+            return self.wants.push((id.clone(), l.task.clone()));
+        }
+        let (far, kind) = (role == Role::Lead, l.kind.unwrap_or(self.cfg.kind));
+        if self.agent_status(kind) != Status::Ready {
+            return self.tell(&format!("{} has to be ready first, look in Settings", kind.name()), now);
+        }
+        (self.cfg.kind, self.cfg.remote, self.visit) = (kind, far, None);
+        let dir = std::path::Path::new(&l.dir);
+        if !far && dir.is_dir() && std::env::home_dir().is_none_or(|h| h != dir) {
+            self.set_folder(l.dir.clone());
+        }
+        self.go_to(Tab::Session, now);
+        let go = if far { kind.find().map(|exe| Go { exe, access: self.cfg.lead, ..self.go_far() }) } else { self.go() };
+        let Some(go) = go else { return self.tell("Choose the project folder first, then continue it", now) };
+        let go = Go { old: Some(l.clone()), ..go };
+        // without a friend to send it to, the code is shown
+        self.asking = ids.is_empty();
+        self.waits = ids;
+        self.core.act(if far { Do::Lead(go, l.task.clone(), self.cfg.talk) } else { Do::Host(go, l.task.clone()) });
+    }
+
+    /// What happens when you continue this one.
+    fn outlook(&self, l: &Log) -> String {
+        let ids = self.known(l);
+        let who = join(l.others().iter().map(|w| w.name.as_str()));
+        let agent = l.others().first().map_or(String::new(), |w| w.agent.clone());
+        let agent = if agent.is_empty() { "agent".into() } else { agent };
+        let word = match (ids.is_empty(), self.online(&ids)) {
+            (true, _) => format!("{who} can join with the new code."),
+            (_, true) => format!("{who} is online and gets an invite."),
+            _ => format!("{who} is offline and gets an invite once they are back."),
+        };
+        match l.role() {
+            Role::Pair => format!("Your agent can go on right away. {word}"),
+            Role::Lead => format!("You can talk to your agent right away. Work on their PC waits for them. {word}"),
+            Role::Guest => format!("This runs on {who}'s {agent}, so it can only go on when they open it."),
         }
     }
 
@@ -176,6 +247,7 @@ impl App {
 
     pub fn history_page(&mut self, ui: &mut Ui, p: &Pal, now: f64) {
         let logs = self.logs.take().unwrap_or_default();
+        let (free, mut go) = (!self.live(), None);
         if let Some(l) = logs.get(self.log_at) {
             ScrollArea::vertical().id_salt(l.at).auto_shrink(false).show(ui, |ui| {
                 Frame::new().inner_margin(egui::Margin::symmetric(24, 28)).show(ui, |ui| {
@@ -186,7 +258,17 @@ impl App {
                             let how = if l.solved { "Done" } else { "Ended" };
                             say(ui, &format!("{how} with {}", l.peer), reg(13.0), if l.solved { p.ok } else { p.muted });
                         });
+                        if free {
+                            say(ui, &self.outlook(l), reg(13.0), p.muted);
+                        }
                         ui.horizontal(|ui| {
+                            let word = match l.role() {
+                                Role::Guest => "Ask them to continue",
+                                _ => "Continue",
+                            };
+                            if free && btn(ui, p, Look::Main, ic::PLAY, word).clicked() {
+                                go = Some(l.clone());
+                            }
                             if btn(ui, p, Look::Plain, ic::COPY, "Copy as text").clicked() {
                                 ui.ctx().copy_text(l.markdown());
                                 self.tell("Copied", now);
@@ -215,5 +297,8 @@ impl App {
             });
         }
         self.logs = Some(logs);
+        if let Some(l) = go {
+            self.again(&l, now);
+        }
     }
 }

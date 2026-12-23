@@ -13,6 +13,14 @@ impl App {
         if self.folder().is_none() {
             return self.need_folder(ui, p);
         }
+        if self.whole() {
+            ui.add_space(ui.available_height() * 0.36);
+            ui.vertical_centered(|ui| {
+                arrive(ui, |ui| say(ui, "Your agent has the whole PC", bold(20.0), p.text));
+                say(ui, "Changes are only tracked in a project folder. Choose one where you write the task.", reg(14.0), p.muted);
+            });
+            return;
+        }
         self.refresh_changes(now);
         ui.ctx().request_repaint_after_secs(2.1);
         let all = self.changes.clone();

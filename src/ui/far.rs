@@ -108,6 +108,7 @@ impl App {
             }
             ui.horizontal(|ui| {
                 self.agent_menu(ui, p);
+                self.model_menu(ui, p, self.cfg.kind);
                 self.lead_menu(ui, p);
                 self.talk_menu(ui, p);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -134,11 +135,12 @@ impl App {
             exe: Default::default(),
             dir: self.folder().unwrap_or_default(),
             access: self.cfg.guest,
-            model: self.cfg.models[k as usize].trim().into(),
+            tune: self.tune(k),
             name: self.cfg.name.trim().into(),
             cap: 0,
             keep: self.cfg.keep,
             card: self.card(),
+            old: None,
         }
     }
 
@@ -261,10 +263,11 @@ impl App {
             });
         });
         if yes && self.folder().is_some() {
-            self.core.act(Do::Guest(self.go_far(), std::mem::take(&mut self.code_in)));
+            let g = Go { old: self.old.take(), ..self.go_far() };
+            self.core.act(Do::Guest(g, std::mem::take(&mut self.code_in)));
         }
         if yes || no {
-            self.visit = None;
+            (self.visit, self.old) = (None, None);
             self.code_in.clear();
         }
     }

@@ -84,8 +84,8 @@ impl App {
         let at = self.cfg.access as usize;
         let hint = super::home::access[at].2;
         row(ui, p, "What the agent may do", hint, |ui| {
-            if let Some(n) = seg(ui, p, "access", &["Read only", "Ask me", "Edit freely"], at) {
-                self.cfg.access = [Access::Read, Access::Ask, Access::Edit][n];
+            if let Some(n) = seg(ui, p, "access", &super::home::access.map(|a| a.1), at) {
+                self.cfg.access = super::home::access[n].0;
                 // the Remote tab has its own rules
                 if !self.cfg.remote {
                     self.core.act(Do::Access(self.cfg.access));

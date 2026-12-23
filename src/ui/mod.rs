@@ -10,6 +10,7 @@ mod home;
 mod intro;
 mod logo;
 mod mode;
+mod model;
 mod motion;
 mod parts;
 mod pass;
@@ -31,7 +32,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Align2, Color32, Frame, Key, Panel, Rect, Sense, Stroke, StrokeKind, Ui, ViewportCommand, vec2};
 use egui_phosphor::regular as ic;
 
-use crate::agent::{Kind, Status, What, kinds};
+use crate::agent::{Access, Kind, Model, Status, What, kinds};
 use crate::core::{Core, Do, Go, Mood, Phase, Role, Sort};
 use crate::net::{self, Opts};
 use crate::notify;
@@ -114,6 +115,12 @@ pub struct App {
     pal_in: String,
     /// friends who get an invite once the session is open
     pub picks: Vec<String>,
+    /// friends of a session that was opened again, who get theirs once they are online
+    waits: Vec<String>,
+    /// friends whose agent we need for a past session, and its task
+    wants: Vec<(String, String)>,
+    /// the past session an invite goes on with
+    old: Option<Log>,
     /// the box with the invite, during a session
     pub asking: bool,
     hosting: bool,
@@ -163,6 +170,11 @@ pub struct App {
     typed: String,
     consent: Option<Kind>,
     copied: f64,
+    /// the session on screen has the whole PC, whatever is picked since
+    base: Option<bool>,
+    /// what each agent can run on, once we asked it
+    models: Arc<Mutex<[Option<Vec<Model>>; 3]>>,
+    looked: [bool; 3],
     asked_dir: Option<mpsc::Receiver<Option<PathBuf>>>,
     toast: Option<(String, f64)>,
     leaving: bool,
@@ -207,6 +219,9 @@ impl App {
             shown: None,
             pal_in: String::new(),
             picks: vec![],
+            waits: vec![],
+            wants: vec![],
+            old: None,
             asking: false,
             hosting: false,
             gave: -9.0,
@@ -248,6 +263,9 @@ impl App {
             typed: String::new(),
             consent: None,
             copied: -9.0,
+            base: None,
+            models: Default::default(),
+            looked: [false; 3],
             asked_dir: None,
             toast: None,
             leaving: false,
@@ -288,7 +306,7 @@ impl App {
 
     fn pal(&self, ctx: &egui::Context) -> Pal {
         let t = motion::hop(ctx, egui::Id::unique("theme"), self.cfg.light as u8 as f32, 0.4, self.cfg.still);
-        let heat = motion::hop(ctx, egui::Id::unique("heat"), self.may() as u8 as f32, 0.7, self.cfg.still);
+        let heat = motion::hop(ctx, egui::Id::unique("heat"), (self.may() as u8).min(2) as f32, 0.7, self.cfg.still);
         Pal { heat: heat.clamp(0.0, 2.0), ..Pal::between(t.clamp(0.0, 1.0), self.cfg.still) }
     }
 
@@ -297,7 +315,24 @@ impl App {
         self.status.lock().unwrap()[n].clone()
     }
 
+    /// Our agent has the whole PC and no project folder.
+    fn whole(&self) -> bool {
+        !self.cfg.remote && self.base.unwrap_or(self.cfg.access == Access::Full && self.cfg.pc)
+    }
+
+    /// The name of where we work.
+    fn place(&self) -> Option<String> {
+        if self.whole() {
+            return Some("This PC".into());
+        }
+        let d = self.folder()?;
+        Some(d.file_name().unwrap_or(d.as_os_str()).to_string_lossy().into_owned())
+    }
+
     fn folder(&self) -> Option<PathBuf> {
+        if self.whole() {
+            return std::env::home_dir();
+        }
         let dir = if self.cfg.remote { &self.cfg.share } else { &self.cfg.dir };
         let d = Path::new(dir);
         (!dir.is_empty() && d.is_dir()).then(|| d.into())
@@ -323,11 +358,12 @@ impl App {
             exe: k.find()?,
             dir: self.folder()?,
             access: self.cfg.access,
-            model: self.cfg.models[k as usize].trim().into(),
+            tune: self.tune(k),
             name: self.cfg.name.trim().into(),
             cap: self.cfg.limit(),
             keep: self.cfg.keep,
             card: self.card(),
+            old: None,
         })
     }
 
@@ -401,15 +437,24 @@ impl App {
                 self.notify(ctx, &i.name, &i.text);
             }
             if let Some(c) = calls.last().filter(|_| new.calls > was.calls) {
+                let word = if c.again { "wants to go on with a session" } else { "invites you" };
                 self.notify(
                     ctx,
-                    &format!("{} invites you", c.name),
+                    &format!("{} {word}", c.name),
                     if c.task.is_empty() { "Open Duobug to answer." } else { &c.task },
                 );
             }
             if let Some(w) = wishes.last().filter(|_| new.wishes > was.wishes) {
                 self.notify(ctx, &format!("{} wants to be friends", w.name), "Open Duobug to answer.");
             }
+        }
+    }
+
+    fn set_folder(&mut self, d: String) {
+        if self.cfg.remote {
+            self.cfg.share = d;
+        } else {
+            (self.cfg.dir, self.cfg.pc) = (d, false);
         }
     }
 
@@ -438,7 +483,7 @@ impl App {
                 _ => s.mood,
             }
         };
-        let k = [0.7, 1.0, 1.4][self.may() as usize];
+        let k = [0.7, 1.0, 1.4, 1.4][self.may() as usize];
         match (self.tab, act) {
             _ if !self.cfg.waves => (0.0, 0.0),
             (Tab::Session, 1) => (0.5, 1.0),
@@ -484,7 +529,27 @@ impl App {
                 self.call_friend(&id);
             }
         }
+        let ready: Vec<String> = {
+            let l = self.pals.list.lock().unwrap();
+            l.friends.iter().filter(|f| f.on).map(|f| f.id.clone()).collect()
+        };
+        if hosting && !self.waits.is_empty() {
+            let (go, stay): (Vec<String>, Vec<String>) =
+                std::mem::take(&mut self.waits).into_iter().partition(|id| ready.contains(id));
+            self.waits = stay;
+            for id in go {
+                self.call_friend(&id);
+            }
+        }
+        self.wants.retain(|(id, task)| {
+            let on = ready.contains(id);
+            if on {
+                self.pals.act(pals::Do::Want { to: id.clone(), task: task.clone() });
+            }
+            !on
+        });
         if self.hosting && !hosting {
+            self.waits.clear();
             // the invites lead nowhere any more
             self.pals.act(pals::Do::Hang);
             self.asking = false;
@@ -538,13 +603,14 @@ impl App {
         {
             if let Some(d) = d {
                 let d = d.to_string_lossy().into_owned();
-                *(if self.cfg.remote { &mut self.cfg.share } else { &mut self.cfg.dir }) = d;
+                self.set_folder(d);
             }
             self.asked_dir = None;
         }
         // the first look at a folder is the state "Changes" compares with
         if self.probe
             && self.local()
+            && !self.whole()
             && let Some(d) = self.folder()
         {
             let have = self.snap.lock().is_ok_and(|s| s.as_ref().is_some_and(|s| s.0 == d));
@@ -552,6 +618,10 @@ impl App {
                 self.take_snap(d);
             }
         }
+        self.base = match self.core.state.lock().unwrap().phase {
+            Phase::Idle => None,
+            _ => self.base.or(Some(self.whole())),
+        };
         let shared = self.core.state.clone();
         let st = shared.lock().unwrap();
         while self.born.len() < st.items.len() {
@@ -563,6 +633,7 @@ impl App {
             (self.sent, self.got) = (0, 0);
             if self.probe
                 && st.role != Role::Lead
+                && !self.whole()
                 && let Some(d) = self.folder()
             {
                 self.take_snap(d);

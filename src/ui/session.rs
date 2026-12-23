@@ -65,7 +65,7 @@ impl App {
                                     _ if self.crowd() > 1 => "Each of them decides what it may do there",
                                     Some(Access::Read) => "It may only look around there",
                                     Some(Access::Ask) => "Your friend approves every change",
-                                    Some(Access::Edit) => "Your friend gave it free access",
+                                    Some(Access::Edit | Access::Full) => "Your friend gave it free access",
                                     None => "",
                                 };
                                 say(ui, word, reg(12.5), p.faint);
@@ -95,7 +95,7 @@ impl App {
                 column(ui, wide, |ui| {
                     ui.spacing_mut().item_spacing.y = 10.0;
                     if live {
-                        let part = (asks.iter().take(2).map(|a| a.id.clone()).collect::<Vec<_>>(), mood as u8);
+                        let part = (asks.iter().take(2).map(|a| a.id.clone()).collect::<Vec<_>>(), mood as u8, self.core.state.lock().unwrap().back);
                         grow(ui, egui::Id::unique("asks"), p.still, |ui| {
                             swap(ui, egui::Id::unique("asks-part"), part, 12.0, p.still, |ui| {
                                 for a in asks.iter().take(2) {
@@ -344,7 +344,17 @@ impl App {
 
     /// Says why nothing is happening, with the one button that gets it going again.
     fn banner(&mut self, ui: &mut Ui, p: &Pal, mood: Mood, agent: &str, friend: &str, (role, held): (Role, bool)) {
+        let back = self.core.state.lock().unwrap().back;
         let (text, act, icon) = match mood {
+            Mood::Idle | Mood::Working | Mood::Solved if back => {
+                let sent = self.waits.is_empty();
+                let word = if sent { "They can join any time." } else { "They get an invite once they are online." };
+                let may = match role {
+                    Role::Lead => format!("You can talk to {agent}, their PC has to wait."),
+                    _ => format!("{agent} can already work here."),
+                };
+                (format!("{friend} is not here yet. {word} {may}"), None, ic::HOURGLASS_MEDIUM)
+            }
             _ if held => (format!("{friend} put {agent} on hold. It goes on when they let it."), None, ic::HAND_PALM),
             Mood::Solved if role == Role::Guest => {
                 (format!("{agent} says it is done. Changes shows what it did to your files."), None, ic::CHECK)
@@ -362,7 +372,7 @@ impl App {
             _ => return,
         };
         let (fill, ink) = match mood {
-            Mood::Solved => (p.ok_dim, p.ok),
+            Mood::Solved if !back => (p.ok_dim, p.ok),
             Mood::Failed => (p.bad_dim, p.bad),
             _ => (p.you_dim, p.you),
         };
@@ -425,6 +435,10 @@ impl App {
                         self.lead_menu(ui, p);
                         self.talk_menu(ui, p);
                     }
+                }
+                if !guest {
+                    let k = self.core.state.lock().unwrap().kind;
+                    self.model_menu(ui, p, k);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let full = !self.words.trim().is_empty();

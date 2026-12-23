@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::{Access, Kind};
-use crate::core::{Item, Talk};
+use crate::core::{Item, Role, Sort, Talk};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -17,6 +17,8 @@ pub struct Cfg {
     pub dir: String,
     pub task: String,
     pub access: Access,
+    /// with full access: the whole PC and no project folder
+    pub pc: bool,
     /// the Remote tab is open instead of Together
     pub remote: bool,
     /// there: what our agent should do, if it asks us before it acts, and if the friend may tell it things
@@ -53,7 +55,9 @@ pub struct Cfg {
     pub outro: bool,
     /// friends can see that we are online, and send us invites
     pub reach: bool,
+    /// for each agent, empty for its own choice
     pub models: [String; 3],
+    pub efforts: [String; 3],
     pub cmds: Vec<String>,
 }
 
@@ -66,6 +70,7 @@ impl Default for Cfg {
             dir: String::new(),
             task: String::new(),
             access: Access::Ask,
+            pc: true,
             remote: false,
             errand: String::new(),
             lead: Access::Edit,
@@ -90,6 +95,7 @@ impl Default for Cfg {
             outro: true,
             reach: true,
             models: Default::default(),
+            efforts: Default::default(),
             cmds: vec![],
         }
     }
@@ -113,9 +119,51 @@ pub struct Log {
     pub peer: String,
     pub solved: bool,
     pub items: Vec<Item>,
+    /// what it takes to go on with it, missing in sessions from before 2.2
+    pub role: Option<Role>,
+    pub kind: Option<Kind>,
+    pub dir: String,
+    pub with: Vec<With>,
+}
+
+/// Someone who was in a session: their friend id if we know it, and their agent.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct With {
+    pub id: String,
+    pub name: String,
+    pub agent: String,
 }
 
 impl Log {
+    /// Whose agent worked on whose PC.
+    pub fn role(&self) -> Role {
+        self.role.unwrap_or_else(|| {
+            // the steps on another PC are numbered by us, and the first note tells the rest
+            let far = self.items.iter().find(|i| i.sort == Sort::Step && i.id.starts_with('w')).map(|i| i.mine);
+            let said = |s: &str| self.items.iter().any(|i| i.sort == Sort::Note && i.text.ends_with(s));
+            match far {
+                Some(true) => Role::Lead,
+                Some(false) => Role::Guest,
+                _ if said("let your agent in") => Role::Lead,
+                _ if said("can now work on this PC") => Role::Guest,
+                _ => Role::Pair,
+            }
+        })
+    }
+
+    /// Everyone else who was in it.
+    pub fn others(&self) -> Vec<With> {
+        if !self.with.is_empty() {
+            return self.with.clone();
+        }
+        let one = |s: &str| {
+            let (name, agent) = s.strip_suffix(')').and_then(|s| s.rsplit_once(" (")).unwrap_or((s, ""));
+            With { name: name.into(), agent: agent.into(), ..Default::default() }
+        };
+        self.peer.split(", ").filter(|s| !s.is_empty()).map(one).collect()
+    }
+
     pub fn title(&self) -> &str {
         if self.name.is_empty() { &self.task } else { &self.name }
     }
@@ -177,6 +225,15 @@ pub fn keep(l: &Log) {
     if let Ok(b) = serde_json::to_vec(l) {
         put(dir.join(format!("{}.json", l.at)), b);
     }
+}
+
+/// Saves how a session stands now. Its name and its place on top were given in the sidebar meanwhile.
+pub fn record(mut l: Log) {
+    let f = root().join("sessions").join(format!("{}.json", l.at));
+    if let Some(old) = std::fs::read(f).ok().and_then(|b| serde_json::from_slice::<Log>(&b).ok()) {
+        (l.name, l.pin) = (old.name, old.pin);
+    }
+    keep(&l);
 }
 
 pub fn logs() -> Vec<Log> {

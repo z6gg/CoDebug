@@ -7,9 +7,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use duobug::agent::{Access, Kind, Reply, What};
-use duobug::core::{Core, Do, Go, Mood, Phase, Sort, State, Talk};
+use duobug::core::{Core, Do, Go, Item, Mood, Phase, Sort, State, Talk};
 use duobug::net::Opts;
 use duobug::pals::{self, List, Pals, Sent};
+use duobug::store::{Log, With};
 
 fn mock() -> PathBuf {
     let name = format!("mock{}", std::env::consts::EXE_SUFFIX);
@@ -24,11 +25,12 @@ fn go(kind: Kind, access: Access, name: &str) -> Go {
         exe: mock(),
         dir: std::env::temp_dir(),
         access,
-        model: String::new(),
+        tune: Default::default(),
         name: name.into(),
         cap: 40,
         keep: false,
         card: None,
+        old: None,
     }
 }
 
@@ -351,4 +353,44 @@ async fn friends_call_each_other() {
     bob.act(pals::Do::Drop(a.id));
     wait(&again, "bob gone", |l| l.friends.is_empty().then_some(())).await;
     let _ = std::fs::remove_dir_all(home);
+}
+
+/// A past session goes on without the friend, and they catch up when they come.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_past_session_goes_on() {
+    let opts = Opts { relay: false, ..Default::default() };
+    let rt = tokio::runtime::Handle::current();
+    let (ann, bob) = (Core::new(&rt, Arc::new(|| {}), opts, false), Core::new(&rt, Arc::new(|| {}), opts, false));
+    let old = Log {
+        at: 7,
+        task: "the port is closed".into(),
+        items: vec![Item::new(false, Sort::Agent, "Codex", "I opened it on my side")],
+        with: vec![With { name: "Bob".into(), agent: "Codex".into(), ..Default::default() }],
+        ..Default::default()
+    };
+    ann.act(Do::Host(Go { old: Some(old), ..go(Kind::Claude, Access::Full, "Ann") }, "the port is closed".into()));
+    ann.act(Do::Tell("go on".into()));
+    let t = Instant::now();
+    let code = loop {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let s = ann.state.lock().unwrap();
+        assert!(s.asks.is_empty(), "full access never asks: {:?}", s.asks);
+        assert!(t.elapsed() < Duration::from_secs(60), "{:?} {:#?}", s.phase, s.items);
+        if s.items.iter().any(|i| i.text.contains("claude says allowed"))
+            && let Some(c) = &s.code
+        {
+            assert!(s.back && s.phase == Phase::Live && s.peers.len() == 1);
+            break c.clone();
+        }
+    };
+    bob.act(Do::Join(go(Kind::Codex, Access::Ask, "Bob"), code));
+    let both = until(&ann, "bob", |s| (!s.back && s.up).then(|| (s.peers.len(), s.names()))).await;
+    assert_eq!(both, (1, "Bob".into()));
+    until(&bob, "what was said", |s| {
+        let has = |t: &str| s.items.iter().any(|i| i.text.contains(t));
+        (has("I opened it") && has("claude says allowed")).then_some(())
+    })
+    .await;
+    // she was at work, so she goes on by herself
+    until(&ann, "the next turn", |s| s.items.iter().any(|i| i.text.contains("claude is happy")).then_some(())).await;
 }

@@ -9,7 +9,7 @@ use super::parts::{Look, btn, btn_on, card, chip, column, composer, edit, menu, 
 use super::theme::{Pal, bold, med, mono, reg};
 use super::{App, Relay};
 use crate::agent::{Access, Status, kinds};
-use crate::core::{Do, Phase};
+use crate::core::{Do, Go, Phase};
 use crate::net::{self, Code, Opts};
 
 /// What the empty box suggests, one after the other.
@@ -21,10 +21,11 @@ const ideas: [&str; 5] = [
     "Clean up the code before we share it",
 ];
 
-pub const access: [(Access, &str, &str); 3] = [
+pub const access: [(Access, &str, &str); 4] = [
     (Access::Read, "Read only", "It reads files, but never edits or runs anything"),
     (Access::Ask, "Ask me", "You approve edits and commands your agent doesn't already allow"),
     (Access::Edit, "Edit freely", "Edits in the project are allowed, commands still ask"),
+    (Access::Full, "Full access", "Does anything on this PC without asking. Only with people you trust"),
 ];
 
 pub fn status_word(s: &Status) -> &'static str {
@@ -104,12 +105,9 @@ impl App {
                 self.idea(ui, p, out.galley_pos, &ideas);
             }
             ui.horizontal(|ui| {
-                let dir = self.folder().and_then(|d| Some(d.file_name()?.to_string_lossy().into_owned()));
-                let c = chip(ui, p, ic::FOLDER, dir.as_deref().unwrap_or("Choose folder"), false);
-                if c.on_hover_text(if dir.is_some() { &self.cfg.dir } else { "The project you want to work on" }).clicked() {
-                    self.choose_folder();
-                }
+                self.folder_chip(ui, p);
                 self.agent_menu(ui, p);
+                self.model_menu(ui, p, self.cfg.kind);
                 self.access_menu(ui, p);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let b = btn_on(ui, p, Look::Main, "", "Start session", why.is_none());
@@ -125,6 +123,29 @@ impl App {
         });
         grow(ui, egui::Id::unique("start-help"), p.still, |ui| self.agent_help(ui, p));
         self.guest_list(ui, p);
+    }
+
+    /// Where the agent works. With full access that can be the whole PC.
+    fn folder_chip(&mut self, ui: &mut Ui, p: &Pal) {
+        let (full, whole) = (self.cfg.access == Access::Full, self.whole());
+        let icon = if whole { ic::DESKTOP } else { ic::FOLDER };
+        let name = self.place().unwrap_or("Choose folder".into());
+        let c = chip(ui, p, icon, &name, full);
+        if full {
+            menu(ui, &c, |ui| {
+                if pick(ui, p, 300.0, "This PC", "No project folder, it goes where the task is", whole) {
+                    self.cfg.pc = true;
+                }
+                if pick(ui, p, 300.0, "Choose a folder", "It starts there, and Changes keeps track", !whole) {
+                    self.choose_folder();
+                }
+            });
+            return;
+        }
+        let tip = if self.folder().is_some() { &self.cfg.dir } else { "The project you want to work on" };
+        if c.on_hover_text(format!("{tip}\nYou can also drop a folder on the window")).clicked() {
+            self.choose_folder();
+        }
     }
 
     /// What is in the way when the chosen agent can't be used yet, and the button that fixes it.
@@ -272,7 +293,8 @@ impl App {
                                 }
                                 _ => {
                                     if let Some(g) = self.go() {
-                                        self.core.act(Do::Join(g, std::mem::take(&mut self.code_in)));
+                                        let old = self.old.take();
+                                        self.core.act(Do::Join(Go { old, ..g }, std::mem::take(&mut self.code_in)));
                                     }
                                 }
                             }

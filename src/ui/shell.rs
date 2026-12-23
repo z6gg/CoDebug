@@ -156,7 +156,7 @@ impl App {
         }
 
         let x = (left.min_rect().right() + 14.0).max(r.left() + side * open + 14.0);
-        let dir = self.folder().and_then(|d| Some(d.file_name()?.to_string_lossy().into_owned()));
+        let dir = self.place();
         let page = match self.tab {
             Tab::Session => match self.core.state.lock().unwrap().task.as_str() {
                 "" => "New session".to_owned(),
@@ -188,6 +188,7 @@ impl App {
         let (word, c) = {
             let s = self.core.state.lock().unwrap();
             match (&s.phase, &s.path) {
+                (Phase::Live, _) if s.back => ("Waiting for your friend".into(), p.you),
                 (Phase::Live, _) if !s.up => ("Reconnecting".to_owned(), p.bad),
                 (Phase::Live, Some((l, ms))) => (format!("{l}, {ms} ms"), p.ok),
                 (Phase::Live, None) => ("Connected".into(), p.ok),

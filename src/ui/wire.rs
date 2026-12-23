@@ -73,7 +73,7 @@ pub fn show(ui: &mut Ui, p: &Pal, st: &State, ready: &str, pulses: &[(f64, bool)
     let mine = if live { ours(st) } else { ready.into() };
     let (name, theirs) = match (st.peer(), &st.phase) {
         (Some(q), Phase::Live) if st.up => (format!("{}'s PC", q.name), theirs(st, q)),
-        (Some(q), Phase::Live) => (format!("{}'s PC", q.name), "Offline".into()),
+        (Some(q), Phase::Live) => (format!("{}'s PC", q.name), if st.back { "Not here yet" } else { "Offline" }.into()),
         (Some(q), _) => (format!("{}'s PC", q.name), "Session ended".into()),
         (_, Phase::Opening | Phase::Inviting { .. }) => ("Friend's PC".into(), "Not here yet".into()),
         (_, Phase::Joining) => ("Friend's PC".into(), "Connecting".into()),
@@ -138,6 +138,7 @@ pub fn show(ui: &mut Ui, p: &Pal, st: &State, ready: &str, pulses: &[(f64, bool)
         }
     }
     let word = match (&st.phase, &st.path) {
+        (Phase::Live, _) if st.back => "Waiting for them".into(),
         (Phase::Live, _) if !st.up => "Reconnecting".into(),
         (Phase::Live, Some((l, ms))) => format!("{l}, {ms} ms"),
         (Phase::Live, None) => "Connected".into(),
@@ -183,6 +184,7 @@ pub fn card(ui: &mut Ui, p: &Pal, st: &State, pulses: &[(f64, bool)], still: boo
         let y = y2 + n as f32 * step;
         let sub = match (live, q.up && st.up) {
             (true, true) => theirs(st, q),
+            (true, false) if st.back => "Not here yet".into(),
             (true, false) => "Offline".into(),
             _ => "Session ended".into(),
         };
@@ -212,6 +214,7 @@ pub fn card(ui: &mut Ui, p: &Pal, st: &State, pulses: &[(f64, bool)], still: boo
     }
     let word = match &st.path {
         _ if !live => String::new(),
+        _ if st.back => "Waiting for them".into(),
         _ if !st.up => "Reconnecting".into(),
         Some((l, ms)) => format!("{l}, {ms} ms"),
         None => "Connected".into(),

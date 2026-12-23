@@ -13,8 +13,9 @@ use super::motion::{arrive, flow, grow, hop, hop_from, remember};
 use super::parts::{Look, boxed, btn, btn_on, card, column, cut, edit, icon_btn, mix, say};
 use super::theme::{Pal, bold, hex, med, mono, reg};
 use super::{App, Tab};
-use crate::core::{Do, Phase, Role};
+use crate::core::{Do, Go, Phase, Role};
 use crate::pals::{self, Call, Card, Friend, Sent};
+use crate::store::Log;
 
 /// A round picture made of the first letter and two colours that are always the same for one person.
 pub fn face(paint: &Painter, at: Pos2, r: f32, id: &str, name: &str, k: f32) {
@@ -397,7 +398,11 @@ impl App {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 say(ui, &c.name, bold(15.5), p.text);
-                let word = if c.far { "wants to help you with their agent" } else { "wants to work with you" };
+                let word = match (c.again, c.far) {
+                    (true, _) => "wants to go on with this session",
+                    (_, true) => "wants to help you with their agent",
+                    _ => "wants to work with you",
+                };
                 say(ui, word, reg(13.5), p.muted);
             });
         });
@@ -408,7 +413,9 @@ impl App {
             });
         }
         let ready = self.why_not().is_none();
-        let hint = if c.far {
+        let hint = if c.again {
+            "It needs your agent. Duobug opens it again and invites them.".to_owned()
+        } else if c.far {
             "Next you choose the folder and what their agent may do. Nothing happens before that.".to_owned()
         } else {
             match std::path::Path::new(&self.cfg.dir).file_name().filter(|_| ready) {
@@ -419,7 +426,7 @@ impl App {
         say(ui, &hint, reg(12.5), p.faint);
         ui.horizontal(|ui| {
             let mut out = None;
-            if btn(ui, p, Look::Main, ic::CHECK, if c.far { "Have a look" } else { "Join" }).clicked() {
+            if btn(ui, p, Look::Main, ic::CHECK, if c.again { "Continue" } else if c.far { "Have a look" } else { "Join" }).clicked() {
                 out = Some(true);
             }
             if btn(ui, p, Look::Quiet, "", "Not now").clicked() {
@@ -438,7 +445,18 @@ impl App {
         why
     }
 
+    /// The past session an invite is about, if it is one we were in with them.
+    fn same(&self, c: &Call) -> Option<Log> {
+        let was = |l: &&Log| {
+            l.others().iter().any(|w| if w.id.is_empty() { w.name == c.name } else { w.id == c.id })
+                && !c.task.is_empty()
+                && l.task.starts_with(&c.task)
+        };
+        self.logs.iter().flatten().filter(was).max_by_key(|l| l.at).cloned()
+    }
+
     fn follow(&mut self, c: &Call, now: f64) {
+        let old = self.same(c);
         let phase = self.core.state.lock().unwrap().phase.clone();
         match phase {
             Phase::Idle => {}
@@ -446,6 +464,12 @@ impl App {
             _ => return self.tell("End this session first", now),
         }
         self.pals.act(pals::Do::Reply(c.code.clone(), true));
+        if c.again {
+            return match old {
+                Some(l) => self.again(&l, now),
+                None => self.tell("That session is not on this PC any more", now),
+            };
+        }
         self.go_to(Tab::Session, now);
         self.cfg.remote = c.far;
         self.visit = c.far.then(|| c.name.clone());
@@ -453,8 +477,9 @@ impl App {
             && self.missing(false).is_none()
             && let Some(g) = self.go()
         {
-            return self.core.act(Do::Join(g, c.code.clone()));
+            return self.core.act(Do::Join(Go { old, ..g }, c.code.clone()));
         }
+        self.old = old;
         self.code_in = c.code.clone();
         if let Some(w) = self.missing(false).filter(|_| !c.far) {
             self.tell(w, now);

@@ -75,6 +75,8 @@ pub struct Call {
     /// their agent would work on this PC
     pub far: bool,
     pub code: String,
+    /// they want us to open a past session again, there is no code yet
+    pub again: bool,
 }
 
 #[derive(Default)]
@@ -116,6 +118,11 @@ pub enum Do {
         task: String,
         far: bool,
     },
+    /// asks someone to go on with a past session that needs their agent
+    Want {
+        to: String,
+        task: String,
+    },
     /// takes back every invite that is still open
     Hang,
     /// answers an invite: going there or not
@@ -142,6 +149,10 @@ enum Req {
         code: String,
     },
     Bye,
+    /// since 2.2
+    Want {
+        task: String,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -629,10 +640,11 @@ impl Desk {
                 self.up(|l| l.sent.insert(to.clone(), Sent::Going));
                 self.send(&to, Req::Call { code, task: task.chars().take(300).collect(), far });
             }
+            Do::Want { to, task } => self.send(&to, Req::Want { task: task.chars().take(300).collect() }),
             Do::Hang => self.hang(),
             Do::Reply(code, yes) => {
                 let c = self.up(|l| l.calls.iter().position(|c| c.code == code).map(|n| l.calls.remove(n)));
-                if let Some(c) = c.filter(|_| !yes) {
+                if let Some(c) = c.filter(|c| !yes && !c.again) {
                     self.send(&c.id, Req::No { code });
                 }
             }
@@ -694,7 +706,7 @@ impl Desk {
                     l.retain(|c| c.stable_id() != n);
                     if l.is_empty() {
                         self.lines.remove(&id);
-                        self.up(|l| l.calls.retain(|c| c.id != id));
+                        self.up(|l| l.calls.retain(|c| c.id != id || c.again));
                         let was = self.friend(&id, |f| (std::mem::take(&mut f.on), f.addrs.clone()));
                         // may have been the line and not the friend, so look once more
                         if let Some((true, addrs)) = was
@@ -757,6 +769,13 @@ impl Desk {
                     }
                 });
             }
+            Req::Want { .. } => {
+                let name = self.friend(id, |f| f.name.clone()).unwrap_or_default();
+                self.news(match ok {
+                    true => format!("{name} knows that you want to go on"),
+                    false => format!("Could not tell {name}. They may need the newest Duobug"),
+                });
+            }
             _ => {}
         }
     }
@@ -813,7 +832,15 @@ impl Desk {
                 let task = task.chars().filter(|c| !c.is_control()).take(300).collect();
                 self.up(|l| {
                     l.calls.retain(|c| c.id != id);
-                    l.calls.push(Call { id: id.into(), name, task, far, code });
+                    l.calls.push(Call { id: id.into(), name, task, far, code, again: false });
+                });
+            }
+            Req::Want { .. } if friend.is_none() => return false,
+            Req::Want { task } => {
+                let task = task.chars().filter(|c| !c.is_control()).take(300).collect();
+                self.up(|l| {
+                    l.calls.retain(|c| c.id != id);
+                    l.calls.push(Call { id: id.into(), name, task, far: false, code: format!("again {id}"), again: true });
                 });
             }
             Req::Hang { code } => self.up(|l| l.calls.retain(|c| c.id != id || c.code != code)),
