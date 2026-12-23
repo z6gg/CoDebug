@@ -265,8 +265,9 @@ impl App {
         let relay = *self.relay.lock().unwrap();
         let mut names: Vec<&str> = if matches!(relay, Relay::Ok(_)) { vec!["the internet"] } else { vec![] };
         for (n, _) in &self.ways {
-            if !names.contains(n) && *n != "Direct" {
-                names.push(if *n == "Local network" { "your Wi-Fi" } else { n });
+            let n = if *n == "Local network" { "your Wi-Fi" } else { n };
+            if !names.contains(&n) && n != "Direct" {
+                names.push(n);
             }
         }
         let list = match names.as_slice() {

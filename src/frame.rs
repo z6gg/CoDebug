@@ -5,7 +5,7 @@ mod win {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::Foundation::{HWND, RECT};
     use windows_sys::Win32::Graphics::Dwm::*;
-    use windows_sys::Win32::Graphics::Gdi::{BLACKNESS, GetDC, PatBlt, ReleaseDC};
+    use windows_sys::Win32::Graphics::Gdi::{BLACKNESS, CreateRectRgn, GetDC, PatBlt, ReleaseDC, SetWindowRgn};
     use windows_sys::Win32::UI::Controls::MARGINS;
     use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
 
@@ -42,6 +42,8 @@ mod win {
                 GetClientRect(h, &mut r);
                 PatBlt(dc, 0, 0, r.right, r.bottom, BLACKNESS);
                 ReleaseDC(h, dc);
+                // and the first row stays part of the frame, so it is cut off
+                SetWindowRgn(h, CreateRectRgn(0, 1, r.right, r.bottom), 1);
             }
         }
     }

@@ -36,8 +36,8 @@ $app.CloseMainWindow() | Out-Null
 $round = 0
 for ($i = 0; $i -lt 150 -and !$app.HasExited; $i++) {
     shoot ('close-{0:000}' -f $i)
-    # empty in all corners and next to the circle, and the logo still in the middle
-    if ((green 44 44) -and (green 934 654) -and (green 700 350) -and !(green 490 350)) { $round++ }
+    # empty in all corners, along the top edge and next to the circle, and the logo still in the middle
+    if ((green 44 44) -and (green 934 654) -and (green 700 350) -and (green 490 40) -and !(green 490 350)) { $round++ }
     rest 15
 }
 rest 1500
