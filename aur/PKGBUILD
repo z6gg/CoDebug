@@ -1,27 +1,28 @@
 # Installs the program that GitHub Actions built for the release.
 # pkgver and the checksum are filled in by .github/aur.sh on every release.
-pkgname=codebug-bin
+pkgname=duobug-bin
 pkgver=1.9.0
 pkgrel=1
 pkgdesc="Your AI agent and your friends' agents, working together across all your PCs"
 arch=('x86_64')
-url='https://github.com/z6gg/CoDebug'
+url='https://github.com/z6gg/Duobug'
 license=('LicenseRef-none')
 depends=('gcc-libs' 'glibc' 'hicolor-icon-theme' 'libx11' 'libxcursor' 'libxi' 'libxkbcommon' 'libxkbcommon-x11'
          'vulkan-icd-loader' 'wayland' 'xdg-desktop-portal')
 optdepends=('claude-code: work with Claude, the app can also install it for you'
             'openai-codex: work with Codex, the app can also install it for you'
             'tailscale: a direct link when the network blocks everything else')
-provides=('codebug')
-conflicts=('codebug')
+provides=('duobug')
+conflicts=('duobug' 'codebug')
+replaces=('codebug-bin')
 options=('!strip' '!debug')
-source=("$url/releases/download/v$pkgver/codebug-$pkgver-linux-x86_64.tar.gz")
+source=("$url/releases/download/v$pkgver/duobug-$pkgver-linux-x86_64.tar.gz")
 sha256sums=('723b66053c33ebc0b978b105aaa2c6c0a7f65e1d886aa3bd7d08d676e5da646b')
 
 package() {
-  cd "codebug-$pkgver"
-  install -Dm755 codebug "$pkgdir/usr/bin/codebug"
-  install -Dm644 codebug.desktop "$pkgdir/usr/share/applications/codebug.desktop"
-  install -Dm644 icon.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/codebug.png"
+  cd "duobug-$pkgver"
+  install -Dm755 duobug "$pkgdir/usr/bin/duobug"
+  install -Dm644 duobug.desktop "$pkgdir/usr/share/applications/duobug.desktop"
+  install -Dm644 icon.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/duobug.png"
   install -Dm644 fonts-license.txt "$pkgdir/usr/share/licenses/$pkgname/fonts-license.txt"
 }

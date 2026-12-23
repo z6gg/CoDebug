@@ -95,11 +95,11 @@ impl Files {
     }
 
     pub fn show_file(&mut self, p: PathBuf) {
+        self.err = None;
         if !self.bufs.contains_key(&p) {
             match read(&p) {
                 Ok(b) => {
                     self.bufs.insert(p.clone(), b);
-                    self.err = None;
                 }
                 Err(e) => self.err = Some(e),
             }

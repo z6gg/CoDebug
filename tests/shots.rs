@@ -2,11 +2,11 @@
 //! Only on Linux, the Windows runner takes ten times as long.
 #![cfg(target_os = "linux")]
 
-use codebug::agent::{Access, Ask, Kind, Status, What};
-use codebug::core::{Item, Mood, Peer, Phase, Role, Sort, State, Talk};
-use codebug::pals::{self, Card, Friend, Sent, Wish};
-use codebug::store::{Cfg, Log, now};
-use codebug::ui::{App, Intro, Relay, Tab};
+use duobug::agent::{Access, Ask, Kind, Status, What};
+use duobug::core::{Item, Mood, Peer, Phase, Role, Sort, State, Talk};
+use duobug::pals::{self, Card, Friend, Sent, Wish};
+use duobug::store::{Cfg, Log, now};
+use duobug::ui::{App, Intro, Relay, Tab};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -342,7 +342,7 @@ fn screens() {
             "export const config = {\n  port: 7777,\n  host: '127.0.0.1',\n  tickrate: 30,\n};\n",
         )
         .unwrap();
-        let s = codebug::snap::Snap::take(&d);
+        let s = duobug::snap::Snap::take(&d);
         std::fs::write(d.join("config.ts"), "export const config = {\n  port: 7777,\n  host: '0.0.0.0',\n  tickrate: 30,\n};\n")
             .unwrap();
         std::fs::write(d.join("notes.md"), "The server has to listen on every address.\n").unwrap();
@@ -436,12 +436,12 @@ fn start() {
             h.get_by_label(b).click();
             snap(&mut h, 44);
         }
-        h.get_by_label("Open CoDebug").click();
-        for steps in [7, 5, 5, 6, 16] {
+        h.get_by_label("Open Duobug").click();
+        for steps in [3, 3, 3, 4, 4, 4, 5, 6, 10] {
             snap(&mut h, steps);
         }
         h.state_mut().bye = Some(0.0);
-        for steps in [4, 4, 6, 6, 6, 5] {
+        for steps in [4, 5, 6, 6, 6, 4] {
             snap(&mut h, steps);
         }
     };
@@ -476,10 +476,10 @@ fn trip() {
         }
     }
     assert!(h.state().intro.is_none() && empty == 0, "the logo was gone in {empty} frames");
-    h.state_mut().bye = Some(0.0);
-    for i in 0..57 {
+    (h.state_mut().bye, h.state_mut().clear) = (Some(0.0), true);
+    for i in 0..50 {
         h.run_steps(1);
-        if i % 3 == 0 {
+        if i % 2 == 0 {
             h.render().expect("render").save(format!("shots/12-bye-{i:03}.png")).unwrap();
         }
     }

@@ -574,16 +574,16 @@ impl Door {
     /// The program an agent starts to reach the tools, which is this one with another job.
     pub fn program(&self) -> (String, [(&'static str, String); 2]) {
         let exe = program.get().cloned().or_else(|| std::env::current_exe().ok()).unwrap_or_default();
-        (exe.to_string_lossy().into_owned(), [("CODEBUG_PORT", self.port.to_string()), ("CODEBUG_KEY", self.key.clone())])
+        (exe.to_string_lossy().into_owned(), [("DUOBUG_PORT", self.port.to_string()), ("DUOBUG_KEY", self.key.clone())])
     }
 }
 
-/// `codebug --tools`: passes lines between the agent that started it and the app.
+/// `duobug --tools`: passes lines between the agent that started it and the app.
 pub fn pipe() {
     use std::io::{Write, copy};
     let var = |k| std::env::var(k).unwrap_or_default();
-    let Ok(mut s) = std::net::TcpStream::connect(("127.0.0.1", var("CODEBUG_PORT").parse().unwrap_or(0))) else { return };
-    let _ = writeln!(s, "{}", var("CODEBUG_KEY"));
+    let Ok(mut s) = std::net::TcpStream::connect(("127.0.0.1", var("DUOBUG_PORT").parse().unwrap_or(0))) else { return };
+    let _ = writeln!(s, "{}", var("DUOBUG_KEY"));
     let Ok(mut up) = s.try_clone() else { return };
     std::thread::spawn(move || {
         let _ = copy(&mut std::io::stdin(), &mut up);

@@ -6,10 +6,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use codebug::agent::{Access, Kind, Reply, What};
-use codebug::core::{Core, Do, Go, Mood, Phase, Sort, State, Talk};
-use codebug::net::Opts;
-use codebug::pals::{self, List, Pals, Sent};
+use duobug::agent::{Access, Kind, Reply, What};
+use duobug::core::{Core, Do, Go, Mood, Phase, Sort, State, Talk};
+use duobug::net::Opts;
+use duobug::pals::{self, List, Pals, Sent};
 
 fn mock() -> PathBuf {
     let name = format!("mock{}", std::env::consts::EXE_SUFFIX);
@@ -129,7 +129,7 @@ async fn bad_code_is_explained() {
 
 /// One agent, working on the PC of someone who has none.
 async fn remote(kind: Kind, lead: Access, guest: Access) {
-    let _ = codebug::remote::program.set(env!("CARGO_BIN_EXE_codebug").into());
+    let _ = duobug::remote::program.set(env!("CARGO_BIN_EXE_duobug").into());
     let rt = tokio::runtime::Handle::current();
     let new = || Core::new(&rt, Arc::new(|| {}), local, false);
     let (ann, bob) = (new(), new());
@@ -141,7 +141,7 @@ async fn remote(kind: Kind, lead: Access, guest: Access) {
         _ => None,
     })
     .await;
-    assert_eq!(codebug::net::read(&code), Some(codebug::net::Code::Help("Ann".into())));
+    assert_eq!(duobug::net::read(&code), Some(duobug::net::Code::Help("Ann".into())));
     // it must not work where someone expects to use their own agent
     bob.act(Do::Join(go(kind, guest, "Bob"), code.clone()));
     let e = until(&bob, "refusal", |s| s.err.clone()).await;
@@ -252,7 +252,7 @@ async fn three_work_together() {
 /// One agent and two PCs that need help.
 #[tokio::test(flavor = "multi_thread")]
 async fn one_agent_helps_two() {
-    let _ = codebug::remote::program.set(env!("CARGO_BIN_EXE_codebug").into());
+    let _ = duobug::remote::program.set(env!("CARGO_BIN_EXE_duobug").into());
     let rt = tokio::runtime::Handle::current();
     let new = || Core::new(&rt, Arc::new(|| {}), Opts { relay: false, direct: true }, false);
     let (ann, bob, cat) = (new(), new(), new());

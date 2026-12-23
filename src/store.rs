@@ -1,6 +1,7 @@
 //! Settings and past sessions, kept as json in the user's app data folder.
 
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -132,7 +133,22 @@ pub fn root() -> PathBuf {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         .unwrap_or_default();
-    base.join("CoDebug")
+    let (dir, old) = (base.join("Duobug"), base.join("CoDebug"));
+    // the name before 2.0. While that version is still open its folder can't be moved, so both use it
+    if !dir.exists() && old.exists() && std::fs::rename(&old, &dir).is_err() {
+        return old;
+    }
+    dir
+}
+
+/// Written next to it first, so a crash in between can't leave half a file.
+fn put(f: PathBuf, b: Vec<u8>) {
+    static one: Mutex<()> = Mutex::new(());
+    let _one = one.lock();
+    let new = f.with_extension("new");
+    if std::fs::write(&new, b).is_ok() {
+        let _ = std::fs::rename(new, f);
+    }
 }
 
 pub fn load() -> Cfg {
@@ -142,7 +158,7 @@ pub fn load() -> Cfg {
 pub fn save(c: &Cfg) {
     let _ = std::fs::create_dir_all(root());
     if let Ok(b) = serde_json::to_vec_pretty(c) {
-        let _ = std::fs::write(root().join("settings.json"), b);
+        put(root().join("settings.json"), b);
     }
 }
 
@@ -150,7 +166,7 @@ pub fn keep(l: &Log) {
     let dir = root().join("sessions");
     let _ = std::fs::create_dir_all(&dir);
     if let Ok(b) = serde_json::to_vec(l) {
-        let _ = std::fs::write(dir.join(format!("{}.json", l.at)), b);
+        put(dir.join(format!("{}.json", l.at)), b);
     }
 }
 

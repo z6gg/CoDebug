@@ -1,26 +1,35 @@
 #![windows_subsystem = "windows"]
 
-use codebug::{remote, store, ui::App};
+use duobug::{frame, remote, store, ui::App};
 use eframe::egui::ViewportBuilder;
 
-/// We draw our own title bar, so ask Windows 11 for the round corners and the shadow it gives other windows.
+/// Of the ways to draw on Windows only DirectX lets you see through the window, which the way out needs.
 #[cfg(windows)]
-fn polish(cc: &eframe::CreationContext) {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use windows_sys::Win32::Graphics::Dwm::*;
-    use windows_sys::Win32::UI::Controls::MARGINS;
-    let Ok(h) = cc.window_handle() else { return };
-    let RawWindowHandle::Win32(h) = h.as_raw() else { return };
-    let round = DWMWCP_ROUND;
-    let edge = MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 1, cyBottomHeight: 0 };
-    unsafe {
-        DwmSetWindowAttribute(h.hwnd.get() as _, DWMWA_WINDOW_CORNER_PREFERENCE as u32, (&raw const round).cast(), 4);
-        DwmExtendFrameIntoClientArea(h.hwnd.get() as _, &edge);
+fn graphics() -> eframe::WgpuConfiguration {
+    use eframe::wgpu::{Backends, wgt::Dx12SwapchainKind};
+    let mut c = eframe::WgpuConfiguration::default();
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(s) = &mut c.wgpu_setup {
+        let d = &mut s.instance_descriptor;
+        d.backends = Backends::from_env().unwrap_or(Backends::DX12 | Backends::GL);
+        d.backend_options.dx12.presentation_system = Dx12SwapchainKind::DxgiFromVisual;
     }
+    c
 }
 
 #[cfg(not(windows))]
-fn polish(_: &eframe::CreationContext) {}
+fn graphics() -> eframe::WgpuConfiguration {
+    Default::default()
+}
+
+/// Whether what we leave empty shows what is behind the window. On X11 it can end up black.
+fn clear(cc: &eframe::CreationContext) -> bool {
+    let dx = |r: &eframe::egui_wgpu::RenderState| r.adapter.get_info().backend == eframe::wgpu::Backend::Dx12;
+    if cfg!(windows) { cc.wgpu_render_state.as_ref().is_some_and(dx) } else { wayland() }
+}
+
+fn wayland() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some()
+}
 
 fn main() -> eframe::Result {
     if std::env::args().nth(1).is_some_and(|a| a == "--tools") {
@@ -29,20 +38,23 @@ fn main() -> eframe::Result {
     }
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default();
     let view = ViewportBuilder::default()
-        .with_title("CoDebug")
+        .with_title("Duobug")
         // how a Linux desktop finds the icon that belongs to the window
-        .with_app_id("codebug")
+        .with_app_id("duobug")
         .with_decorations(false)
+        .with_transparent(cfg!(windows) || wayland())
         .with_inner_size([1220.0, 800.0])
         .with_min_inner_size([900.0, 600.0])
         .with_icon(icon);
-    let opts = eframe::NativeOptions { viewport: view, centered: true, ..Default::default() };
+    let opts = eframe::NativeOptions { viewport: view, centered: true, wgpu_options: graphics(), ..Default::default() };
     eframe::run_native(
-        "CoDebug",
+        "Duobug",
         opts,
         Box::new(|cc| {
-            polish(cc);
-            Ok(Box::new(App::new(&cc.egui_ctx, store::load(), true)))
+            frame::polish(cc);
+            let mut app = App::new(&cc.egui_ctx, store::load(), true);
+            app.clear = clear(cc);
+            Ok(Box::new(app))
         }),
     )
 }

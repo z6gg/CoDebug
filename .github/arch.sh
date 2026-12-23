@@ -7,19 +7,19 @@ useradd -m me
 echo 'me ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/me
 cp -r aur /home/me/aur
 # the release is not out yet, so the recipe gets the file it would download
-cp "codebug-$1-linux-x86_64.tar.gz" /home/me/aur/
+cp "duobug-$1-linux-x86_64.tar.gz" /home/me/aur/
 sed -i "s/^pkgver=.*/pkgver=$1/; s/^sha256sums=.*/sha256sums=('SKIP')/" /home/me/aur/PKGBUILD
 chown -R me /home/me
 su me -c 'cd ~/aur && makepkg -si --noconfirm'
-pacman -Ql codebug-bin
-if ldd /usr/bin/codebug | grep 'not found'; then exit 1; fi
+pacman -Ql duobug-bin
+if ldd /usr/bin/duobug | grep 'not found'; then exit 1; fi
 mkdir -p linux
 cat > /home/me/open.sh <<'E'
 openbox & sleep 1
-codebug & app=$!
+duobug & app=$!
 sleep 3; import -window root /tmp/1.png
 sleep 5; import -window root /tmp/2.png
-id=$(xdotool search --name '^CoDebug$' | tail -1)
+id=$(xdotool search --name '^Duobug$' | tail -1)
 xwininfo -id "$id" | grep -E 'Width|Height'; xprop -id "$id" WM_CLASS || true
 kill -0 $app
 # dragging the title bar has to move the window

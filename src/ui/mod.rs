@@ -85,6 +85,8 @@ pub struct App {
     pub logo: Logo,
     /// how long the closing animation has been running
     pub bye: Option<f32>,
+    /// what is left empty shows what is behind the window
+    pub clear: bool,
     /// the logo on its way out
     exit: Option<Duo>,
     /// when the session was told to end
@@ -178,6 +180,7 @@ impl App {
             intro,
             logo: Logo::new(ctx),
             bye: None,
+            clear: false,
             exit: None,
             ended: None,
             core,
@@ -363,13 +366,13 @@ impl App {
             }
             match new.mood {
                 Mood::NeedsYou if changed => {
-                    self.notify(ctx, &format!("{} is waiting for your answer", st.agent), "Open CoDebug to reply.")
+                    self.notify(ctx, &format!("{} is waiting for your answer", st.agent), "Open Duobug to reply.")
                 }
                 Mood::Limit if changed => {
-                    self.notify(ctx, "The agents reached your message limit", "Open CoDebug to let them go on.")
+                    self.notify(ctx, "The agents reached your message limit", "Open Duobug to let them go on.")
                 }
                 Mood::Failed if changed => {
-                    self.notify(ctx, &format!("{} could not finish its turn", st.agent), "Open CoDebug to try again.")
+                    self.notify(ctx, &format!("{} could not finish its turn", st.agent), "Open Duobug to try again.")
                 }
                 _ => {}
             }
@@ -388,11 +391,11 @@ impl App {
                 self.notify(
                     ctx,
                     &format!("{} invites you", c.name),
-                    if c.task.is_empty() { "Open CoDebug to answer." } else { &c.task },
+                    if c.task.is_empty() { "Open Duobug to answer." } else { &c.task },
                 );
             }
             if let Some(w) = wishes.last().filter(|_| new.wishes > was.wishes) {
-                self.notify(ctx, &format!("{} wants to be friends", w.name), "Open CoDebug to answer.");
+                self.notify(ctx, &format!("{} wants to be friends", w.name), "Open Duobug to answer.");
             }
         }
     }
@@ -423,8 +426,6 @@ impl App {
         };
         match (self.tab, act) {
             _ if !self.cfg.waves => (0.0, 0.0),
-            // the app greets you after the setup
-            (Tab::Session, _) if self.intro.as_ref().is_some_and(|i| i.full) => (0.5, 1.0),
             (Tab::Session, 0) if self.eager => (0.12, 0.7),
             (Tab::Session, 1) => (0.5, 1.0),
             // a last swell when both are in, then it makes room for the words
@@ -576,7 +577,11 @@ impl App {
         if self.logs.is_none() || self.reload > 0.0 && now > self.reload {
             self.reload = 0.0;
             if self.probe {
-                self.logs = Some(store::logs());
+                let new = store::logs();
+                // a new one moves the others down, the one that is open stays open
+                let open = self.logs.iter().flatten().nth(self.log_at).map(|l| l.at);
+                self.log_at = new.iter().position(|l| Some(l.at) == open).unwrap_or(self.log_at);
+                self.logs = Some(new);
             }
         }
         let (busy, hosting) = (!matches!(st.phase, Phase::Idle | Phase::Ended), st.desk.is_some());
@@ -731,14 +736,16 @@ impl App {
             }
             if close || over == Some(0) {
                 self.task = None;
-                self.cfg.kind = k;
+                if over == Some(0) {
+                    self.cfg.kind = k;
+                }
                 self.check_agents();
             }
         }
         if self.leaving {
             let n = self.files.dirty();
             let (mut save, mut drop_, mut stay) = (false, false, false);
-            motion::dialog(ctx, "leave", frame, p.still, |ui| {
+            let m = motion::dialog(ctx, "leave", frame, p.still, |ui| {
                 ui.set_width(400.0);
                 say(ui, "Save before closing?", bold(20.0), p.text);
                 say(ui, &format!("{n} {} unsaved changes.", if n == 1 { "file has" } else { "files have" }), reg(14.0), p.muted);
@@ -752,10 +759,13 @@ impl App {
             if save {
                 self.files.save_all();
             }
-            if save || drop_ {
+            let lost = save && self.files.dirty() > 0;
+            if lost {
+                self.tell("Some files could not be saved, so nothing was closed", now);
+            } else if save || drop_ {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
-            if stay {
+            if lost || stay || !(save || drop_) && m.should_close() {
                 self.leaving = false;
             }
         }
@@ -797,12 +807,20 @@ impl eframe::App for App {
         self.alert(ctx);
     }
 
-    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+    /// Nothing, so the closing animation can uncover what is behind the window.
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let now = ui.input(|i| i.time);
         self.tick(&ctx, now);
         let p = self.pal(&ctx);
         let still = self.cfg.still;
+        if self.bye.is_some_and(|t| t >= intro::hide) {
+            return self.farewell(&ctx, &p, frame);
+        }
         if self.intro_page(ui, &p, now) {
             self.tab_at = now;
             self.popups(&ctx, &p, now);
@@ -812,7 +830,7 @@ impl eframe::App for App {
         let open = motion::hop(&ctx, egui::Id::unique("side-open"), self.cfg.side as u8 as f32, 0.3, still);
         // after the intro the sidebar slides in and the page rises
         let entered = self.entered();
-        let leave = soft(self.bye.unwrap_or(0.0) / 0.45);
+        let leave = soft(self.bye.unwrap_or(0.0) / intro::hide);
         let open = open * soft(span(entered, 0.05, 0.6)) * (1.0 - leave);
         ui.painter().rect_filled(ui.max_rect(), 0, p.shell);
         let bare = |p: Panel| p.resizable(false).show_separator_line(false).frame(Frame::NONE);
@@ -848,8 +866,11 @@ impl eframe::App for App {
             }
             // the parts of the page come in once the intro is out of the way
             motion::opened(&ctx, self.tab_at + if self.intro.is_some() { 0.35 } else { 0.0 }, still);
-            self.tide.go(ui, self.swell(act, now), still);
-            self.tide.draw(ui.painter(), ui.max_rect(), 11.0, &p);
+            // the waves of the intro fade out first, on top of the page
+            if self.intro.is_none() {
+                self.tide.go(&ctx, self.swell(act, now), still);
+                self.tide.draw(ui.painter(), ui.max_rect(), 11.0, &p);
+            }
 
             let rise = 26.0 * (1.0 - glide(span(entered, 0.1, 0.75))).max(leave);
             let seen = soft(span(entered, 0.1, 0.5)) * (1.0 - leave);
@@ -874,7 +895,7 @@ impl eframe::App for App {
         self.callers(&ctx, &p, now);
         motion::leftovers(&ctx, still);
         self.curtain(&ctx, &p);
-        self.farewell(&ctx, &p);
+        self.farewell(&ctx, &p, frame);
         shell::edges(&ctx, &p);
     }
 

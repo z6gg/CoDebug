@@ -1,8 +1,8 @@
-pkgbase = codebug-bin
+pkgbase = duobug-bin
 	pkgdesc = Your AI agent and your friends' agents, working together across all your PCs
 	pkgver = 1.9.0
 	pkgrel = 1
-	url = https://github.com/z6gg/CoDebug
+	url = https://github.com/z6gg/Duobug
 	arch = x86_64
 	license = LicenseRef-none
 	depends = gcc-libs
@@ -19,11 +19,13 @@ pkgbase = codebug-bin
 	optdepends = claude-code: work with Claude, the app can also install it for you
 	optdepends = openai-codex: work with Codex, the app can also install it for you
 	optdepends = tailscale: a direct link when the network blocks everything else
-	provides = codebug
+	provides = duobug
+	conflicts = duobug
 	conflicts = codebug
+	replaces = codebug-bin
 	options = !strip
 	options = !debug
-	source = https://github.com/z6gg/CoDebug/releases/download/v1.9.0/codebug-1.9.0-linux-x86_64.tar.gz
+	source = https://github.com/z6gg/Duobug/releases/download/v1.9.0/duobug-1.9.0-linux-x86_64.tar.gz
 	sha256sums = 723b66053c33ebc0b978b105aaa2c6c0a7f65e1d886aa3bd7d08d676e5da646b
 
-pkgname = codebug-bin
+pkgname = duobug-bin

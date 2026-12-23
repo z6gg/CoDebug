@@ -1,4 +1,4 @@
-//! The friend list. Every CoDebug has a key of its own that stays the same, and friends know each
+//! The friend list. Every Duobug has a key of its own that stays the same, and friends know each
 //! other by it. There is no server and no account: the apps of two friends keep one quiet line
 //! open while both run, and requests and invites go over that.
 
@@ -642,7 +642,7 @@ impl Desk {
                 let s = if ok {
                     "Your request is there. Now they have to say yes"
                 } else {
-                    "They are not online right now. CoDebug keeps trying"
+                    "They are not online right now. Duobug keeps trying"
                 };
                 self.news(s.into());
             }

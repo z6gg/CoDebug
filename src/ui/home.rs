@@ -211,7 +211,7 @@ impl App {
             Some(Code::Help(_)) => ("Continue", None),
             Some(Code::Pair) if far => ("Go to Together", None),
             Some(Code::Friend) => ("Add friend", None),
-            Some(Code::Old) => ("Join session", Some("This code comes from an older CoDebug. Your friend has to update theirs")),
+            Some(Code::Old) => ("Join session", Some("This code comes from an older Duobug. Your friend has to update theirs")),
             _ if far => ("Continue", None),
             _ => ("Join session", self.missing(false)),
         };
@@ -355,9 +355,9 @@ impl App {
                     Phase::Inviting { code, relay } => {
                         title(ui, p, "Send this code to your friend");
                         let hint = if far {
-                            "They paste it into CoDebug on their PC and choose what your agent may do there. They need no agent of their own."
+                            "They paste it into Duobug on their PC and choose what your agent may do there. They need no agent of their own."
                         } else {
-                            "They paste it into CoDebug on their PC. More people can use the same code, and you let each of them in."
+                            "They paste it into Duobug on their PC. More people can use the same code, and you let each of them in."
                         };
                         say(ui, hint, reg(15.0), p.muted);
                         ui.add_space(14.0);
@@ -371,8 +371,8 @@ impl App {
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
                             self.copy_btn(ui, p, code, now);
-                            if btn(ui, p, Look::Plain, ic::DOWNLOAD_SIMPLE, "Copy the app's link").on_hover_text("For a friend who doesn't have CoDebug yet").clicked() {
-                                ui.ctx().copy_text("https://github.com/z6gg/CoDebug/releases/latest".into());
+                            if btn(ui, p, Look::Plain, ic::DOWNLOAD_SIMPLE, "Copy the app's link").on_hover_text("For a friend who doesn't have Duobug yet").clicked() {
+                                ui.ctx().copy_text("https://github.com/z6gg/Duobug/releases/latest".into());
                                 self.tell("Link copied", now);
                             }
                             if btn(ui, p, Look::Quiet, "", "Cancel").clicked() {

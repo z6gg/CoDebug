@@ -4,13 +4,16 @@
 
 use std::f32::consts::TAU;
 
-use eframe::egui::{self, Align2, Color32, Id, Key, LayerId, Mesh, Order, Painter, Pos2, Rect, Shape, Ui, Vec2, pos2, vec2};
+use eframe::egui::{
+    self, Align2, Color32, Id, Key, LayerId, Mesh, Order, Painter, Pos2, Rect, Shape, Stroke, Ui, Vec2, pos2, vec2,
+};
 
 use super::logo::Duo;
-use super::motion::Glider;
+use super::motion::{Glider, leap};
 use super::parts::mix;
 use super::theme::{Pal, bold, hex};
 use super::{App, shell};
+use crate::frame::bare;
 
 /// When the two tiles meet, and when the name is written, in seconds.
 const met: f32 = 1.35;
@@ -22,8 +25,13 @@ const fade: f32 = 0.2;
 const lift: f32 = 1.5;
 /// How fast the logo travels.
 const pace: f32 = 7.5;
-/// How long closing takes.
-const bye: f32 = 1.95;
+const title: &str = "Duobug";
+/// Closing: the page is gone, the window has shrunk to a circle around the logo, that has rested
+/// for a moment, and it is gone too.
+pub const hide: f32 = 0.3;
+const shut: f32 = 1.1;
+const stay: f32 = 1.35;
+const bye: f32 = 1.65;
 
 pub struct Intro {
     pub t: f32,
@@ -44,10 +52,9 @@ pub struct Intro {
     size: Glider,
     word: f32,
     glow: f32,
-    /// how much there is of each tile, of each light, and of the bloom when the tiles meet
+    /// how much there is of each tile and of each light
     seen: [f32; 2],
-    lit: [f32; 3],
-    bloom: f32,
+    lit: [f32; 2],
 }
 
 impl Intro {
@@ -67,8 +74,7 @@ impl Intro {
             word: 1.0,
             glow: 1.0,
             seen: [0.0; 2],
-            lit: [0.0; 3],
-            bloom: 0.0,
+            lit: [0.0; 2],
         }
     }
 
@@ -79,7 +85,7 @@ impl Intro {
 
     /// Straight to the first question, for running the setup again.
     pub fn setup() -> Self {
-        Self { t: 9.0, clock: 9.0, step: 1, word: 0.0, seen: [1.0; 2], lit: [1.0; 3], ..Self::new(true) }
+        Self { t: 9.0, clock: 9.0, step: 1, word: 0.0, seen: [1.0; 2], lit: [1.0; 2], ..Self::new(true) }
     }
 
     pub fn go(&mut self, step: usize) {
@@ -144,8 +150,6 @@ impl Intro {
                 *l = (*l + dt / 2.2).min(1.0);
             }
         }
-        let flash = film && self.t > acts[2] + 0.5 && self.t < acts[3] + 0.3;
-        self.bloom += (flash as u8 as f32 - self.bloom) * near(if flash { 4.0 } else { 1.6 });
     }
 }
 
@@ -198,14 +202,11 @@ fn blob(m: &mut Mesh, at: Pos2, size: Vec2, (c, edge): (Color32, Color32), k: f3
     }
 }
 
-/// Two slow lights, yours from the lower left and your friend's from the upper right,
-/// and a third colour where they mix. `come` brings them in.
-fn lights(paint: &Painter, r: Rect, p: &Pal, time: f32, come: [f32; 3], k: f32) {
-    const all: [(f32, f32, f32, f32, u32, u32); 3] = [
-        (0.02, 1.02, 0.62, 0.62, 0xff8a3c, 0xd0266a),
-        (0.98, -0.02, 0.62, 0.62, 0x4a86ff, 0x4b2bd8),
-        (0.50, 1.16, 0.46, 0.40, 0xa03cf0, 0x5a28d0),
-    ];
+/// Two slow lights, yours from the lower left and your friend's from the upper right.
+/// They end before the middle, so the two never mix. `come` brings them in.
+fn lights(paint: &Painter, r: Rect, p: &Pal, time: f32, come: [f32; 2], k: f32) {
+    const all: [(f32, f32, f32, f32, u32, u32); 2] =
+        [(0.02, 1.02, 0.46, 0.62, 0xff8a3c, 0xd8402e), (0.98, -0.02, 0.46, 0.62, 0x4a86ff, 0x2f5be0)];
     let (w, h) = (r.width(), r.height());
     let mut m = Mesh::default();
     for (i, (x, y, big, lit, c, edge)) in all.into_iter().enumerate() {
@@ -224,24 +225,14 @@ pub fn glide(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(4)
 }
 
-/// A soft round light of one colour.
-fn halo(paint: &Painter, at: Pos2, size: Vec2, c: (u32, u32), k: f32, p: &Pal) {
-    if k > 0.005 {
-        let mut m = Mesh::default();
-        blob(&mut m, at, size, (hex(c.0), hex(c.1)), k, p);
-        paint.add(Shape::mesh(m));
-    }
-}
-
 /// The name, one letter after the other.
 fn spell(paint: &Painter, at: Pos2, p: &Pal, t: f32, k: f32) {
     let wide = |s: &str| paint.layout_no_wrap(s.to_owned(), bold(46.0), p.text).size().x;
-    let name = "CoDebug";
-    let left = at.x - wide(name) / 2.0;
-    for (n, c) in name.char_indices() {
+    let left = at.x - wide(title) / 2.0;
+    for (n, c) in title.char_indices() {
         let t = t - n as f32 * 0.07;
         if t > 0.0 && k > 0.01 {
-            let spot = pos2(left + wide(&name[..n]) + (1.0 - glide(t / 1.1)) * 16.0, at.y + (1.0 - glide(t / 0.9)) * 18.0);
+            let spot = pos2(left + wide(&title[..n]) + (1.0 - glide(t / 1.1)) * 16.0, at.y + (1.0 - glide(t / 0.9)) * 18.0);
             paint.text(spot, Align2::LEFT_CENTER, c, bold(46.0), p.text.gamma_multiply(soft(t / 0.7) * k));
         }
     }
@@ -253,7 +244,7 @@ fn word(paint: &Painter, at: Pos2, p: &Pal, t: f32, k: f32) {
         paint.text(
             at + vec2(0.0, (1.0 - e) * 14.0),
             Align2::CENTER_CENTER,
-            "CoDebug",
+            title,
             bold(46.0),
             p.text.gamma_multiply(soft(t / 0.6) * k),
         );
@@ -294,38 +285,19 @@ impl App {
         let at = pos2(r.center().x, i.y.at);
         let paint = ui.painter().clone();
         paint.rect_filled(r, 0, p.bg);
-        lights(&paint, r, p, if still { 3.0 } else { i.clock }, if still { [1.0; 3] } else { i.lit }, i.glow);
+        lights(&paint, r, p, if still { 3.0 } else { i.clock }, if still { [1.0; 2] } else { i.lit }, i.glow);
         let film = full && i.step == 0 && !still;
-        if film {
-            // the waves come up when the two meet, and calm down for the setup
-            let high = match t {
-                _ if !self.cfg.waves || t < acts[2] + 0.4 => (0.0, 0.0),
-                _ if t < acts[4] - 1.1 => (0.56, 1.2),
-                _ => (0.24, 0.7),
-            };
-            self.tide.go(ui, high, false);
-            self.tide.draw(&paint, r, 0.0, p);
-        } else {
-            self.tide.go(ui, (0.0, 0.0), still);
-            self.tide.draw(&paint, r, 0.0, p);
-        }
+        // the waves stay low, and only come once the two have met and when the setup is done
+        let high = match i.step {
+            _ if !self.cfg.waves => (0.0, 0.0),
+            0 if film && t > acts[3] => (0.24, 0.7),
+            5 if full => (0.24, 0.7),
+            _ => (0.0, 0.0),
+        };
+        self.tide.go(ui.ctx(), high, still);
+        self.tide.draw(&paint, r, 0.0, p);
         if let Some(d) = &i.logo {
             let tiles = d.tiles();
-            if film {
-                // each brings its own light, and together they light up everything
-                let alone = 1.0 - 0.75 * soft(span(t, acts[2] + 0.3, acts[3] + 0.4));
-                for (n, c) in [(0xff8a3c, 0xd0266a), (0x4a86ff, 0x4b2bd8)].into_iter().enumerate() {
-                    halo(
-                        &paint,
-                        tiles[n].center(),
-                        Vec2::splat(250.0 + 20.0 * (i.clock * 1.1 + n as f32).sin()),
-                        c,
-                        0.42 * i.seen[n] * alone,
-                        p,
-                    );
-                }
-                halo(&paint, at, vec2(r.width() * 0.46, r.height() * 0.36), (0xf06ab0, 0x5a28d0), 0.6 * i.bloom, p);
-            }
             self.logo.duo(&paint, d, i.seen);
             let gone = 1.0 - soft(span(t, acts[2] - 0.15, acts[2] + 0.35));
             for (n, s) in ["Your agent", "Your friend's agent"].into_iter().enumerate() {
@@ -376,29 +348,46 @@ impl App {
         self.intro.as_ref().is_none_or(|i| self.entered() >= 1.0 && i.logo.as_ref().is_some_and(Duo::still))
     }
 
-    /// The way out: the app sinks away, the tiles circle each other to the middle, rest there and fade.
-    pub fn farewell(&mut self, ctx: &egui::Context, p: &Pal) {
-        let Some(t) = &mut self.bye else { return };
+    /// The way out: the app sinks away and the window closes in on the logo until only a circle
+    /// around it is left. That rests for a moment and shrinks to nothing.
+    pub fn farewell(&mut self, ctx: &egui::Context, p: &Pal, frame: &eframe::Frame) {
+        let Some(was) = self.bye else { return };
         let dt = ctx.input(|s| s.unstable_dt).min(0.05);
-        *t += dt;
-        let t = *t;
+        let t = was + dt;
+        self.bye = Some(t);
         if t >= bye {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         ctx.request_repaint();
+        if self.clear && was < hide && t >= hide {
+            bare(frame);
+        }
         let r = ctx.viewport_rect();
-        let paint = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::unique("farewell")));
-        let veil = soft(span(t, 0.0, 0.45));
-        paint.rect_filled(r, 0, p.bg.gamma_multiply(veil));
-        lights(&paint, r, p, 3.0 + t, [1.0; 3], 0.8 * soft(span(t, 0.0, 0.8)) * (1.0 - soft(span(t, 1.1, bye - 0.05))));
-
+        let (mid, size) = (r.center(), 104.0);
         let d = self.exit.get_or_insert_with(|| {
             let mut d = Duo::new(shell::mark_at(r), shell::logo);
-            d.spin(r.center());
+            d.spin(mid);
             d
         });
-        d.go(r.center(), 104.0, 0.0, dt, 7.5);
-        self.logo.duo(&paint, d, [1.0 - soft(span(t, 1.5, 1.85)); 2]);
+        d.go(mid, size, 0.0, dt, 12.0);
+
+        let paint = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::unique("farewell")));
+        let left = 1.0 - span(t, stay, bye).powi(2);
+        if self.clear && t >= hide {
+            // it never cuts into the tiles, which may still be on their way
+            let corners = d.tiles().map(|t| [t.left_top(), t.right_top(), t.left_bottom(), t.right_bottom()]);
+            let need = corners.iter().flatten().map(|c| c.distance(mid)).fold(0.0, f32::max) + 14.0;
+            let whole = r.size().length() / 2.0 + 2.0;
+            let ring = (whole * (1.0 - leap(span(t, hide, shut)))).max(need) * left;
+            paint.circle(mid, ring, p.bg, Stroke::new(1.0, p.line));
+        } else {
+            paint.rect_filled(r, 0, p.bg.gamma_multiply(soft(t / hide)));
+        }
+        if t < stay {
+            self.logo.duo(&paint, d, [1.0; 2]);
+        } else {
+            self.logo.draw(&paint, mid, size * left, 1.0);
+        }
     }
 
     /// The last act, on top of the running app: the light fades and the logo goes to its place.
@@ -407,16 +396,23 @@ impl App {
         if self.home() {
             // the title bar draws the logo from this frame on
             self.intro = None;
+            self.tide = Default::default();
             return;
         }
         let Some(i) = &mut self.intro else { return };
         ctx.request_repaint();
         let r = ctx.viewport_rect();
-        i.place(r, ctx.input(|s| s.unstable_dt).min(0.05), false);
+        let dt = ctx.input(|s| s.unstable_dt).min(0.05);
+        i.place(r, dt, false);
         let paint = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::unique("curtain")));
         let veil = 1.0 - soft(span(k, 0.0, 0.4));
         paint.rect_filled(r, 0, p.bg.gamma_multiply(veil));
+        // the light and the waves are those of the page before, and all they do now is fade
         lights(&paint, r, p, i.clock, i.lit, i.glow * (1.0 - soft(k)));
+        self.tide.drift(dt);
+        let mut thin = paint.clone();
+        thin.multiply_opacity(1.0 - soft(k));
+        self.tide.draw(&thin, r, 0.0, p);
 
         if let Some(d) = &i.logo {
             self.logo.duo(&paint, d, i.seen);

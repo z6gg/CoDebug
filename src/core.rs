@@ -367,7 +367,7 @@ fn far_key(pc: u32, act: &Act) -> String {
 fn other(c: &Code) -> &'static str {
     match c {
         Code::Friend => "This is a friend code. Add it on the Friends page.",
-        _ => "This code comes from an older CoDebug. Your friend has to update theirs.",
+        _ => "This code comes from an older Duobug. Your friend has to update theirs.",
     }
 }
 
@@ -473,7 +473,7 @@ impl Engine {
             Do::Join(go, code) => {
                 self.begin(go, Phase::Joining, String::new(), false);
                 match net::read(&code) {
-                    None => self.fail("That is not a CoDebug invite code. Copy the whole code, it starts with cd2-."),
+                    None => self.fail("That is not a Duobug invite code. Copy the whole code, it starts with cd2-."),
                     Some(Code::Help(_)) => {
                         self.fail("This code lets a friend's agent work on your PC. Use it in the Remote tab.")
                     }
@@ -485,7 +485,7 @@ impl Engine {
                 let (dir, access) = (go.dir.clone(), go.access);
                 self.begin(go, Phase::Joining, String::new(), false);
                 match net::read(&code) {
-                    None => self.fail("That is not a CoDebug invite code. Copy the whole code, it starts with cdr2-."),
+                    None => self.fail("That is not a Duobug invite code. Copy the whole code, it starts with cdr2-."),
                     Some(Code::Pair) => {
                         self.fail("This code is for working together with your own agent. Use it in the Together tab.")
                     }
@@ -1373,7 +1373,7 @@ impl Engine {
         let many = s.peers.len() > 1;
         if self.role == Role::Lead {
             return format!(
-                "You help {name} on their PC, for your user {me}. An app called CoDebug connects you. \
+                "You help {name} on their PC, for your user {me}. An app called Duobug connects you. \
 Your tools work on {name}'s PC and nowhere else. You have no access to {me}'s PC, and {name} has no agent of their own.
 
 What {me} wants done there: {task}
@@ -1399,7 +1399,7 @@ How it works:
             let all: Vec<String> = s.peers.iter().map(|p| format!("- {} on {}'s PC", p.agent, p.name)).collect();
             return format!(
                 "You work in a group of AI agents, each on the PC of its own user. Together you work on one task. It can be anything: building something, changing it, finding something out or fixing a problem. \
-You can only see and touch this PC, inside the current folder. An app called CoDebug carries the messages. The others are:
+You can only see and touch this PC, inside the current folder. An app called Duobug carries the messages. The others are:
 {}
 
 The task: {}
@@ -1413,7 +1413,7 @@ How it works:
         }
         format!(
             "You are paired with another AI agent, {agent}, on {name}'s PC. Together you work on one task across both machines. It can be anything: building something, changing it, finding something out or fixing a problem. \
-You can only see and touch this PC, inside the current folder. They can only see theirs. An app called CoDebug carries the messages.
+You can only see and touch this PC, inside the current folder. They can only see theirs. An app called Duobug carries the messages.
 
 The task: {task}
 

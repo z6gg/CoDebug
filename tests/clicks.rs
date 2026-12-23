@@ -3,10 +3,10 @@
 use std::path::Path;
 use std::time::Duration;
 
-use codebug::agent::{Access, Kind, Status};
-use codebug::core::{Mood, Phase, State};
-use codebug::store::Cfg;
-use codebug::ui::{App, Tab};
+use duobug::agent::{Access, Kind, Status};
+use duobug::core::{Mood, Phase, State};
+use duobug::store::Cfg;
+use duobug::ui::{App, Tab};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -80,7 +80,7 @@ fn make() -> std::path::PathBuf {
 #[test]
 fn a_friend_without_an_agent_gets_help() {
     agents();
-    let _ = codebug::remote::program.set(env!("CARGO_BIN_EXE_codebug").into());
+    let _ = duobug::remote::program.set(env!("CARGO_BIN_EXE_duobug").into());
     let dir = std::env::temp_dir().join(format!("cd-help-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut a = window(Kind::Claude, &dir, "");
@@ -179,7 +179,7 @@ fn the_setup_keeps_what_was_picked() {
         click(&mut h, next);
         h.run_steps(30);
     }
-    click(&mut h, "Open CoDebug");
+    click(&mut h, "Open Duobug");
     h.run_steps(100);
     let app = h.state();
     let c = &app.cfg;
@@ -210,7 +210,7 @@ fn a_friend_calls() {
     click(&mut a, "Start session");
     until(&mut a, &mut b, "invite", |a, _| look(a, |s| matches!(s.phase, Phase::Inviting { .. })));
     let code = look(&a, |s| s.desk.as_ref().unwrap().invite().unwrap());
-    let call = codebug::pals::Call { id: "x".into(), name: "Ann".into(), task: "the port is closed".into(), far: false, code };
+    let call = duobug::pals::Call { id: "x".into(), name: "Ann".into(), task: "the port is closed".into(), far: false, code };
     b.state().pals.list.lock().unwrap().calls.push(call);
     b.run_steps(20);
     click(&mut b, "Friends");

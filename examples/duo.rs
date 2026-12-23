@@ -7,9 +7,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use codebug::agent::{Access, Kind, Reply, What};
-use codebug::core::{Core, Do, Go, Mood, Phase, Talk};
-use codebug::net::Opts;
+use duobug::agent::{Access, Kind, Reply, What};
+use duobug::core::{Core, Do, Go, Mood, Phase, Talk};
+use duobug::net::Opts;
 
 fn go(kind: &str, dir: &str, name: &str) -> Go {
     let kind = match kind {
@@ -36,7 +36,7 @@ fn go(kind: &str, dir: &str, name: &str) -> Go {
 async fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a.first().is_some_and(|a| a == "--tools") {
-        return codebug::remote::pipe();
+        return duobug::remote::pipe();
     }
     let far = a[0] == "remote";
     let rt = tokio::runtime::Handle::current();

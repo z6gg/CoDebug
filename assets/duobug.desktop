@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=CoDebug
+Name=Duobug
 Comment=Your AI agent and your friend's, working together across both PCs
-Exec=codebug
-Icon=codebug
-StartupWMClass=codebug
+Exec=duobug
+Icon=duobug
+StartupWMClass=duobug
 Categories=Development;
 Terminal=false

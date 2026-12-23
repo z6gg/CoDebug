@@ -572,7 +572,7 @@ impl Codex {
 impl Driver for Codex {
     fn open(&mut self, o: &mut Turn) {
         o.send.push(json!({"id": 1, "method": "initialize", "params":
-            {"clientInfo": {"name": "codebug", "title": "CoDebug", "version": env!("CARGO_PKG_VERSION")}}}));
+            {"clientInfo": {"name": "duobug", "title": "Duobug", "version": env!("CARGO_PKG_VERSION")}}}));
     }
 
     fn prompt(&mut self, text: &str, o: &mut Turn) {
@@ -795,7 +795,7 @@ impl Driver for Acp {
         o.send.push(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "protocolVersion": 1,
             "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
-            "clientInfo": {"name": "codebug", "title": "CoDebug", "version": env!("CARGO_PKG_VERSION")}
+            "clientInfo": {"name": "duobug", "title": "Duobug", "version": env!("CARGO_PKG_VERSION")}
         }}));
     }
 

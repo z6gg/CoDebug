@@ -67,7 +67,7 @@ impl App {
     fn open_firewall(&self) {
         let exe = std::env::current_exe().unwrap_or_default().to_string_lossy().replace('\'', "''");
         let s = format!(
-            "Start-Process netsh -Verb RunAs -WindowStyle Hidden -ArgumentList 'advfirewall firewall add rule name=\"CoDebug\" dir=in action=allow protocol=udp program=\"{exe}\" enable=yes profile=any'"
+            "Start-Process netsh -Verb RunAs -WindowStyle Hidden -ArgumentList 'advfirewall firewall add rule name=\"Duobug\" dir=in action=allow protocol=udp program=\"{exe}\" enable=yes profile=any'"
         );
         let mut c = proc::script(&s);
         proc::hide(&mut c);
@@ -80,7 +80,7 @@ impl App {
         row(ui, p, "Your name", "What your friend sees", |ui| {
             field(ui, p, "name", &mut self.cfg.name, "Your name", 220.0);
         });
-        flip(ui, p, "Friends can reach you", "They see when CoDebug is open here and can send you invites", &mut self.cfg.reach);
+        flip(ui, p, "Friends can reach you", "They see when Duobug is open here and can send you invites", &mut self.cfg.reach);
         let at = self.cfg.access as usize;
         let hint = super::home::access[at].2;
         row(ui, p, "What the agent may do", hint, |ui| {
@@ -127,14 +127,14 @@ impl App {
         flip(ui, p, "Reduce motion", "Turns off nearly everything that moves", &mut self.cfg.still);
 
         head(ui, p, "Notifications");
-        say(ui, "Only while CoDebug is not the window you are in.", reg(13.0), p.muted);
+        say(ui, "Only while Duobug is not the window you are in.", reg(13.0), p.muted);
         flip(ui, p, "When they need you", "Permissions, questions and the message limit", &mut self.cfg.need);
         flip(ui, p, "When your friend joins or writes", "", &mut self.cfg.friend);
         flip(ui, p, "When the work is done", "", &mut self.cfg.done);
         flip(ui, p, "Notification sound", "", &mut self.cfg.sound);
         row(ui, p, "Try it", "Sends one right now", |ui| {
             if btn(ui, p, Look::Plain, ic::BELL, "Send a test").clicked() && self.probe {
-                self.notify(ui.ctx(), "This is a test", "Click it to come back to CoDebug.");
+                self.notify(ui.ctx(), "This is a test", "Click it to come back to Duobug.");
             }
         });
 

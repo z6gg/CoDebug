@@ -20,6 +20,7 @@ use crate::core::{Mood, Talk};
 use crate::pals::Card;
 use crate::remote::Act;
 
+/// From before the app had its name. Changing it would lock out everyone with an older version.
 const alpn: &[u8] = b"codebug/1";
 const version: u16 = 3;
 const max_frame: usize = 4 * 1024 * 1024;
@@ -202,7 +203,7 @@ pub enum Code {
     Help(String),
     /// adds a friend, it is not for a session
     Friend,
-    /// made by an older CoDebug
+    /// made by an older Duobug
     Old,
 }
 
@@ -675,7 +676,7 @@ async fn serve(
                 }
                 let friend = desk.keys.lock().unwrap().iter().any(|k| same(k, &g.hi.key));
                 let no = if g.hi.v != version {
-                    Some("You and your friend have different versions of CoDebug. Update both.")
+                    Some("You and your friend have different versions of Duobug. Update both.")
                 } else if !friend && !same(&key, &g.hi.key) {
                     Some("That invite code is not valid any more. Ask for a new one.")
                 } else if seats.len() + 1 >= most {

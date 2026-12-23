@@ -71,7 +71,7 @@ impl App {
         let k = hop_from(ui.ctx(), Id::unique(("code", code)), 0.0, 1.0, 1.1, p.still).clamp(0.0, 1.0);
         let paint = ui.painter().clone();
         paint.rect_filled(r, 20, p.panel);
-        self.wave.go(ui, (0.62, if p.dark { 0.75 } else { 0.55 }), p.still);
+        self.wave.go(ui.ctx(), (0.62, if p.dark { 0.75 } else { 0.55 }), p.still);
         self.wave.draw(&paint, r, 20.0, p);
         paint.rect_stroke(r, 20, Stroke::new(1.0, p.line), egui::StrokeKind::Inside);
 

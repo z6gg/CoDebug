@@ -26,11 +26,20 @@ jobs:
       - run: cargo test --locked --no-fail-fast
       - name: test through the public relay
         run: cargo test --locked --test session -- --ignored
-      - run: cargo build --release --locked --bin codebug --example duo
+      - run: cargo build --release --locked --bin duobug --example duo
       - uses: actions/upload-artifact@v4
         with:
-          name: codebug
-          path: target/release/codebug.exe
+          name: duobug
+          path: target/release/duobug.exe
+      - name: open and close the real window
+        run: ./.github/window.ps1 (Resolve-Path target/release/duobug.exe)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window
+          path: window
+          if-no-files-found: ignore
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: duo
@@ -57,17 +66,17 @@ jobs:
           if-no-files-found: ignore
       - name: test through the public relay
         run: cargo test --locked --test session -- --ignored
-      - run: cargo build --release --locked --bin codebug
+      - run: cargo build --release --locked --bin duobug
       - name: pack
         run: |
           v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          mkdir "codebug-$v"
-          cp target/release/codebug assets/codebug.desktop assets/icon.png assets/fonts-license.txt "codebug-$v/"
-          tar czf "codebug-$v-linux-x86_64.tar.gz" "codebug-$v"
+          mkdir "duobug-$v"
+          cp target/release/duobug assets/duobug.desktop assets/icon.png assets/fonts-license.txt "duobug-$v/"
+          tar czf "duobug-$v-linux-x86_64.tar.gz" "duobug-$v"
       - uses: actions/upload-artifact@v4
         with:
           name: tarball
-          path: codebug-*-linux-x86_64.tar.gz
+          path: duobug-*-linux-x86_64.tar.gz
 
   arch:
     needs: linux
@@ -104,8 +113,8 @@ jobs:
           path: /tmp/built
       - name: release
         run: |
-          mv /tmp/built/codebug/codebug.exe /tmp/built/CoDebug.exe
-          gh release create "$GITHUB_REF_NAME" /tmp/built/CoDebug.exe /tmp/built/tarball/*.tar.gz --title "CoDebug ${GITHUB_REF_NAME#v}" --notes "**Windows:** download CoDebug.exe and open it. **Linux:** see [the README](https://github.com/$GITHUB_REPOSITORY#linux). The app sets up your agent for you."
+          mv /tmp/built/duobug/duobug.exe /tmp/built/Duobug.exe
+          gh release create "$GITHUB_REF_NAME" /tmp/built/Duobug.exe /tmp/built/tarball/*.tar.gz --title "Duobug ${GITHUB_REF_NAME#v}" --notes "**Windows:** download Duobug.exe and open it. **Linux:** see [the README](https://github.com/$GITHUB_REPOSITORY#linux). The app sets up your agent for you."
       - name: point the AUR recipe at this release
         run: |
           bash .github/aur.sh "${GITHUB_REF_NAME#v}" /tmp/built/tarball/*.tar.gz
@@ -120,7 +129,7 @@ jobs:
           install -m 700 -d ~/.ssh
           echo "$AUR_KEY" > ~/.ssh/aur && chmod 600 ~/.ssh/aur
           export GIT_SSH_COMMAND="ssh -i ~/.ssh/aur -o StrictHostKeyChecking=accept-new"
-          git clone ssh://aur@aur.archlinux.org/codebug-bin.git /tmp/aur
+          git clone ssh://aur@aur.archlinux.org/duobug-bin.git /tmp/aur
           cp aur/PKGBUILD aur/.SRCINFO /tmp/aur/
           cd /tmp/aur
           git config user.name "$GITHUB_REPOSITORY_OWNER"

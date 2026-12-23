@@ -9,7 +9,7 @@ pub fn send(title: &str, text: &str, sound: bool, open: impl Fn() + Send + 'stat
 #[cfg(windows)]
 fn show(title: &str, text: &str, sound: bool, open: impl Fn() + Send + 'static) {
     use tauri_winrt_notification::{Sound, Toast};
-    let name = if known() { "CoDebug" } else { Toast::POWERSHELL_APP_ID };
+    let name = if known() { "Duobug" } else { Toast::POWERSHELL_APP_ID };
     let _ = Toast::new(name)
         .title(title)
         .text1(text)
@@ -29,8 +29,8 @@ fn known() -> bool {
     let _ = std::fs::create_dir_all(crate::store::root());
     let _ = std::fs::write(&icon, include_bytes!("../assets/icon.png"));
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let key = wide(r"Software\Classes\AppUserModelId\CoDebug");
-    [("DisplayName", "CoDebug"), ("IconUri", &icon.to_string_lossy())].into_iter().all(|(name, value)| {
+    let key = wide(r"Software\Classes\AppUserModelId\Duobug");
+    [("DisplayName", "Duobug"), ("IconUri", &icon.to_string_lossy())].into_iter().all(|(name, value)| {
         let (name, value) = (wide(name), wide(value));
         let size = value.len() as u32 * 2;
         unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, value.as_ptr().cast(), size) == 0 }
@@ -42,7 +42,7 @@ fn show(title: &str, text: &str, sound: bool, open: impl Fn() + Send + 'static) 
     let mut n = notify_rust::Notification::new();
     // some desktops read the text as html
     let text = text.replace('&', "&amp;").replace('<', "&lt;");
-    n.appname("CoDebug").summary(title).body(&text).icon("codebug").action("default", "Open");
+    n.appname("Duobug").summary(title).body(&text).icon("duobug").action("default", "Open");
     if sound {
         n.sound_name("message-new-instant");
     }

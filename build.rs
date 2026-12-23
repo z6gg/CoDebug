@@ -4,8 +4,8 @@ fn main() {
     {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/icon.ico");
-        res.set("ProductName", "CoDebug");
-        res.set("FileDescription", "CoDebug");
+        res.set("ProductName", "Duobug");
+        res.set("FileDescription", "Duobug");
         res.compile().expect("windows resources");
     }
 }

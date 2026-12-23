@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod core;
+pub mod frame;
 pub mod net;
 pub mod notify;
 pub mod pals;

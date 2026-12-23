@@ -2,7 +2,7 @@
 
 use std::f32::consts::TAU;
 
-use eframe::egui::{Mesh, Painter, Rect, Shape, Ui, pos2};
+use eframe::egui::{Context, Mesh, Painter, Rect, Shape, pos2};
 
 use super::intro::tint;
 use super::motion::pull;
@@ -37,12 +37,12 @@ fn wave(i: f32, u: f32, t: f32) -> f32 {
 
 impl Tide {
     /// Moves towards `level` and `power`.
-    pub fn go(&mut self, ui: &Ui, (level, power): (f32, f32), still: bool) {
+    pub fn go(&mut self, ctx: &Context, (level, power): (f32, f32), still: bool) {
         if still {
             (self.level, self.speed, self.power) = (level, 0.0, power);
             return;
         }
-        let dt = ui.input(|i| i.unstable_dt).min(0.05);
+        let dt = ctx.input(|i| i.unstable_dt).min(0.05);
         pull(&mut self.level, &mut self.speed, level, dt, 3.2);
         self.power += (power - self.power) * (1.0 - (-dt * 2.4).exp());
         self.clock += dt * (1.0 + 2.5 * self.speed.abs());
@@ -50,10 +50,15 @@ impl Tide {
             (self.level, self.speed, self.power) = (0.0, 0.0, 0.0);
         } else if (self.level - level).abs() + self.speed.abs() < 0.01 {
             // slow enough for fewer frames
-            ui.ctx().request_repaint_after_secs(1.0 / 30.0);
+            ctx.request_repaint_after_secs(1.0 / 30.0);
         } else {
-            ui.ctx().request_repaint();
+            ctx.request_repaint();
         }
+    }
+
+    /// Stays as high as it is and only flows on.
+    pub fn drift(&mut self, dt: f32) {
+        self.clock += dt;
     }
 
     /// `bend` is the roundness of the lower corners of `r`.

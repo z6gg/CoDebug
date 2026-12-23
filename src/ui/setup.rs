@@ -335,7 +335,7 @@ impl App {
                 row(&mut page, 3, w, |ui, n| {
                     let (name, hint) = [
                         ("1. Say what you want", "Something to build, change or fix"),
-                        ("2. Send the invite", "Your friend pastes it in their CoDebug"),
+                        ("2. Send the invite", "Your friend pastes it in their Duobug"),
                         ("3. Watch them work", "You approve, chat or pause at any time"),
                     ][n];
                     let c = Card { name, hint, on: None, wide: w, age: age - n as f32 * 0.12 };
@@ -380,7 +380,7 @@ impl App {
             x += w + 8.0;
         }
         foot.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if big_btn(ui, p, if step == last { "Open CoDebug" } else { "Continue" }) {
+            if big_btn(ui, p, if step == last { "Open Duobug" } else { "Continue" }) {
                 to = Some(step + 1);
             }
         });

@@ -183,7 +183,8 @@ impl App {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(ic::SHIELD_CHECK).font(reg(18.0)).color(p.you));
-                        let what = a.title[..1].to_lowercase() + &a.title[1..];
+                        let mut rest = a.title.chars();
+                        let what: String = rest.next().into_iter().flat_map(char::to_lowercase).chain(rest).collect();
                         let word = match role {
                             _ if knock => format!("{friend} wants to join"),
                             _ if asked => format!("{agent} has a question for you"),

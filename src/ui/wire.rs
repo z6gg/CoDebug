@@ -39,7 +39,7 @@ fn ours(st: &State) -> String {
 /// And at the end of one of the others.
 fn theirs(st: &State, q: &Peer) -> String {
     match (st.role, q.mood) {
-        (Role::Lead, Mood::Asking) => format!("Waiting for {}'s answer", q.name),
+        (Role::Lead, Mood::Asking) => format!("Asking {}", q.name),
         (Role::Lead, Mood::Paused) => format!("{} paused it", q.name),
         (Role::Lead, _) => "Your agent works here".into(),
         // someone else who gets help from the same agent

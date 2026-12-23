@@ -1,6 +1,8 @@
-<img src="assets/icon.png" width="96" alt="CoDebug logo">
+<img src="assets/icon.png" width="96" alt="Duobug logo">
 
-# CoDebug
+# Duobug
+
+*Called CoDebug before version 2.0. Your settings, friends and past sessions come along by themselves.*
 
 You, your friends and one project. Your coding agents talk over a private link and work on it together, while all of you watch and approve what they do. Use it to build something, change it, or chase a bug that only shows up between your PCs.
 
@@ -8,7 +10,7 @@ Works with **Claude Code**, **Codex** and **Antigravity**, in any mix.
 
 ## Set up
 
-1. On Windows, download `CoDebug.exe` from [Releases](../../releases/latest) and open it. Windows may say it doesn't know the app, because it isn't signed: choose **More info**, then **Run anyway**. On Linux, see [below](#linux).
+1. On Windows, download `Duobug.exe` from [Releases](../../releases/latest) and open it. Windows may say it doesn't know the app, because it isn't signed: choose **More info**, then **Run anyway**. On Linux, see [below](#linux).
 2. Pick your agent. If it isn't installed or signed in, the app does both for you.
 3. Choose your project folder.
 
@@ -26,7 +28,7 @@ Everything else is in the app too: a file editor, the list of changes with undo,
 
 Swap friend codes once on the **Friends** page, or press the button next to someone you are in a session with. Both sides have to agree. From then on you see who is online, and one click sends them an invite they only have to accept.
 
-Friends can see that CoDebug is open on your PC and whether you are in a session, nothing else. Nobody else can call you. **Friends can reach you** in Settings turns all of it off.
+Friends can see that Duobug is open on your PC and whether you are in a session, nothing else. Nobody else can call you. **Friends can reach you** in Settings turns all of it off.
 
 ## More than two
 
@@ -38,7 +40,7 @@ If the person who opened the session leaves, it ends for everyone.
 
 ## Remote: when only one of you has an agent
 
-Switch from **Together** to **Remote** at the top of the sidebar. There your agent works on your friend's PC, and your friend needs nothing but CoDebug.
+Switch from **Together** to **Remote** at the top of the sidebar. There your agent works on your friend's PC, and your friend needs nothing but Duobug.
 
 1. Say what your agent should do there and press **Create invite**.
 2. Your friend pastes the code, picks a folder and chooses what your agent may do: **look only**, **ask me each time** or **free access**.
@@ -67,8 +69,8 @@ Windows and Linux work together in one session.
 **Arch** and everything based on it. The package is not on the AUR yet, so build it from the [aur](aur) folder:
 
 ```bash
-git clone https://github.com/z6gg/CoDebug.git
-cd CoDebug/aur
+git clone https://github.com/z6gg/Duobug.git
+cd Duobug/aur
 makepkg -si
 ```
 
@@ -78,12 +80,12 @@ To update, run this in the same folder. Every release updates the recipe by itse
 git pull && makepkg -si
 ```
 
-**Other distributions:** download `codebug-…-linux-x86_64.tar.gz` from [Releases](../../releases/latest), unpack it and run `./codebug`. It needs glibc 2.35 or newer.
+**Other distributions:** download `duobug-…-linux-x86_64.tar.gz` from [Releases](../../releases/latest), unpack it and run `./duobug`. It needs glibc 2.35 or newer.
 
 ## Good to know
 
 - An invite code is for one session. Send it privately.
-- Everyone needs the same version of CoDebug.
+- Everyone needs the same version of Duobug.
 - **What the agent may do** in Settings is read only, ask me (the default) or edit freely. Rules you already gave your agent, like commands Claude is always allowed to run, still apply.
 - The agents use your own accounts and limits. They stop after 40 messages unless you raise it.
 
