@@ -1,6 +1,6 @@
 pkgbase = duobug-bin
 	pkgdesc = Your AI agent and your friends' agents, working together across all your PCs
-	pkgver = 2.0.0
+	pkgver = 2.1.0
 	pkgrel = 1
 	url = https://github.com/z6gg/Duobug
 	arch = x86_64
@@ -25,7 +25,7 @@ pkgbase = duobug-bin
 	replaces = codebug-bin
 	options = !strip
 	options = !debug
-	source = https://github.com/z6gg/Duobug/releases/download/v2.0.0/duobug-2.0.0-linux-x86_64.tar.gz
-	sha256sums = 930348ef1545ed42b2aa1989e7eb9a6184cf881d2b2dcbb5e0f1efe4d315eaa6
+	source = https://github.com/z6gg/Duobug/releases/download/v2.1.0/duobug-2.1.0-linux-x86_64.tar.gz
+	sha256sums = 6b050f9a33cd6a055fc6c7be0bc4dc5aa8aa1e3a4d88ef8578e6c04315bfe8d4
 
 pkgname = duobug-bin
