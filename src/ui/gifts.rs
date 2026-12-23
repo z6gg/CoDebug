@@ -112,10 +112,10 @@ impl App {
         }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            if btn(ui, p, Look::Plain, ic::FILE, "Files").clicked() {
+            if btn(ui, p, Look::Plain, ic::FILE, "Add files").clicked() {
                 self.choose_gift(false);
             }
-            if btn(ui, p, Look::Plain, ic::FOLDER, "Folder").clicked() {
+            if btn(ui, p, Look::Plain, ic::FOLDER, "Add folder").clicked() {
                 self.choose_gift(true);
             }
         });
@@ -186,7 +186,7 @@ impl App {
             if g.step == Step::Going {
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
                 let k = if g.size == 0 { 1.0 } else { g.done as f32 / g.size as f32 };
-                let k = hop(ui.ctx(), ui.id().with("bar"), k, 0.3, p.still).clamp(0.0, 1.0);
+                let k = hop(ui.ctx(), ui.scope_id().with("bar"), k, 0.3, p.still).clamp(0.0, 1.0);
                 ui.painter().rect_filled(r, 2, p.line);
                 ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * k, r.height())), 2, ink);
             }

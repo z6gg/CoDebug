@@ -64,7 +64,14 @@ See who is online and invite them with one click, without a code.
 </tr>
 </table>
 
-There is also a file editor, a page to run commands and share the output, and a history of past sessions.
+There is more:
+
+- **Share files.** Drop files or folders into a session, and the others accept or decline them.
+- **Go on later.** Open a past session and press **Continue**. Your friend gets an invite as soon as they are online, and what doesn't need them works right away.
+- **Leave the desk.** Your own agent can answer permission requests while you are away.
+- **Pick the model and the effort** in the text box, also in the middle of a session.
+- **Edit, create and rename files**, run commands and share their output.
+- **Updates from inside the app**, with a list of what changed.
 
 ## Quick start
 
@@ -104,6 +111,9 @@ You choose how much your agent may do, before or during a session:
 | **Read only** | Reads files, but never edits or runs anything |
 | **Ask me** (default) | You approve edits and commands |
 | **Edit freely** | Edits in the project are allowed, commands still ask |
+| **Full access** | Does anything on your PC without asking, with or without a folder |
+
+**My agent answers while I'm away**, in the same menu, is for when you leave the desk but don't want to give full access. A separate copy of your agent, which can't do anything itself, reads each request and says yes or no. You see every answer and its reason. Questions, people who want to join, files that can hold passwords and anything it isn't sure about wait for you. It turns itself off when the session ends.
 
 Rules you already gave your agent, like commands Claude is always allowed to run, still apply. The agents stop and check with you after 40 messages, unless you change that in Settings.
 
@@ -121,7 +131,7 @@ It is not a remote desktop. Nothing stays installed, no port is opened, and it e
 
 ## Friends and groups
 
-Swap friend codes once on the **Friends** page, or press the button next to someone you are in a session with. Both sides have to agree. From then on, one click sends them an invite.
+Swap friend codes, like `PAL-K7Q-2MX-4TB`, once on the **Friends** page, or press the button next to someone you are in a session with. Both sides have to agree. From then on, one click sends them an invite.
 
 To add more people, press **Invite someone** during a session. The first person with the code comes straight in. After that you are asked before anyone else joins, except for friends you invited from the list. If the person who opened the session leaves, it ends for everyone.
 
@@ -139,11 +149,12 @@ The relays are the public ones run by the [iroh](https://iroh.computer) project.
 
 - **Encrypted end to end.** The relay passes the data on, but can't read it.
 - **An invite works until its session ends.** Anyone who has the code can use it, so send it privately.
+- **Files need a yes.** Nothing a friend sends is saved before you accept it. It goes to your Downloads folder, marked as coming from someone else.
 - **In Remote, the rules are enforced on the PC being worked on.** Files outside the folder, and files that can hold passwords, always ask first.
 - **Friends only see** that Duobug is open and whether you are in a session. **Friends can reach you** in Settings turns that off.
 
 > [!WARNING]
-> A command runs with the rights of whoever's PC it runs on. Duobug points out risky ones, but it can miss some. Only work with people you trust, and read a command before you allow it.
+> A command runs with the rights of whoever's PC it runs on. Duobug points out risky ones, but it can miss some. Only work with people you trust, and read a command before you allow it. With **Full access**, messages from your friends' agents reach an agent that can do anything on your PC.
 
 ## Linux
 
@@ -179,6 +190,9 @@ It is all Rust. GitHub Actions builds and tests every push on Windows, Linux and
 | `src/core.rs` | runs a session and ties everything together |
 | `src/agent.rs` | starts the agents and talks to them |
 | `src/remote.rs` | the work on a friend's PC, and its rules |
+| `src/away.rs` | your agent answering for you |
+| `src/gift.rs` | files shared in a session |
+| `src/update.rs` | new versions |
 | `src/net.rs` | the link between the PCs, over [iroh](https://github.com/n0-computer/iroh) |
 | `src/pals.rs` | the friend list |
 

@@ -2,11 +2,13 @@
 //! Only on Linux, the Windows runner takes ten times as long.
 #![cfg(target_os = "linux")]
 
-use duobug::agent::{Access, Ask, Kind, Status, What};
+use duobug::agent::{Access, Ask, Kind, Model, Status, What};
 use duobug::core::{Item, Mood, Peer, Phase, Role, Sort, State, Talk};
+use duobug::gift::{Gift, Step};
 use duobug::pals::{self, Card, Friend, Sent, Wish};
 use duobug::store::{Cfg, Log, now};
 use duobug::ui::{App, Intro, Relay, Tab};
+use duobug::update::Step as Update;
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -435,6 +437,130 @@ fn screens() {
 }
 
 /// The start animation and the setup, frame by frame: one step here is 0.05 s of animation.
+/// What came with 2.2.
+#[test]
+fn newer() {
+    let gifts = |s: &mut State| {
+        live(s);
+        s.asks.clear();
+        s.mood = Mood::Idle;
+        s.peers[0].files = true;
+        let g = |ours, n, name: &str, files, size, done, step| Gift {
+            who: "Omar".into(),
+            many: files > 1,
+            files,
+            size,
+            done,
+            step,
+            ..Gift::new((ours, 1, n), name)
+        };
+        s.gifts = vec![
+            g(true, 1, "old-config.ts", 1, 2_100, 0, Step::Declined),
+            g(false, 2, "server-logs.zip", 1, 8_400_000, 8_400_000, Step::Saved),
+            g(true, 3, "textures", 214, 96_000_000, 41_000_000, Step::Going),
+            g(false, 4, "crash report.txt", 1, 48_000, 0, Step::Asked),
+        ];
+    };
+    let new = || {
+        let v = serde_json::json!({"tag_name": "v9.0.0", "body": duobug::update::news(duobug::update::log, ""), "assets": [
+            {"name": "Duobug.exe", "browser_download_url": "https://github.com/z6gg/Duobug/releases/download/v9.0.0/Duobug.exe",
+                "size": 34_000_000, "digest": format!("sha256:{}", "ab".repeat(32))},
+            {"name": "duobug-9.0.0-linux-x86_64.tar.gz", "browser_download_url": "https://github.com/z6gg/Duobug/releases/download/v9.0.0/duobug-9.0.0-linux-x86_64.tar.gz",
+                "size": 34_000_000, "digest": format!("sha256:{}", "ab".repeat(32))},
+        ]});
+        duobug::update::read(&v, "2.2.0").unwrap().unwrap()
+    };
+    for (name, light) in [("dark", false), ("light", true)] {
+        shot(&format!("30-gifts-{name}"), light, |a| state(a, gifts));
+        shot(&format!("31-away-{name}"), light, |a| {
+            state(a, |s| {
+                live(s);
+                (s.away, s.looks) = (Some(Kind::Claude), Some("1".into()));
+            })
+        });
+        shot(&format!("32-update-{name}"), light, |a| *a.fresh.lock().unwrap() = Update::Found(new()));
+        shot(&format!("33-news-{name}"), light, |a| a.news = true);
+        shot(&format!("34-again-{name}"), light, |a| {
+            state(a, |s| {
+                live(s);
+                s.asks.clear();
+                (s.back, s.up, s.mood) = (true, false, Mood::Idle);
+                s.peers[0].up = false;
+            })
+        });
+        shot(&format!("35-history-{name}"), light, |a| a.tab = Tab::History);
+        shot(&format!("36-full-{name}"), light, |a| a.cfg.access = Access::Full);
+    }
+    shot("32-updating", false, |a| {
+        *a.fresh.lock().unwrap() = Update::Going(new(), 14_000_000);
+        a.fresh_open = true;
+    });
+    shot("32-ready", false, |a| {
+        *a.fresh.lock().unwrap() = Update::Ready(new());
+    });
+    shot_after("31-away-menu", false, Some("Ask me"), |_| {});
+    shot_after("37-model-menu", false, Some("Opus 5.6"), |a| {
+        let m = |id: &str, name: &str, about: &str| Model {
+            id: id.into(),
+            name: name.into(),
+            about: about.into(),
+            efforts: ["low", "medium", "high", "xhigh", "max"].map(String::from).to_vec(),
+        };
+        a.models.lock().unwrap()[0] = Some(vec![
+            m("", "Opus 5.6", "The best one for most work"),
+            m("opus", "Opus", "For hard problems"),
+            m("sonnet", "Sonnet", "Quick and good for daily work"),
+        ]);
+    });
+    // the narrowest the window gets
+    small("30-gifts-small", |a| state(a, gifts));
+    small("36-full-small", |a| a.cfg.access = Access::Full);
+    menu("38-files-menu", "config.ts", |a| {
+        a.tab = Tab::Files;
+        a.files.show_file(std::env::temp_dir().join("game-server/src/config.ts"));
+    });
+    menu("39-side-menu", "Login loops after the update", |_| {});
+}
+
+fn sized(name: &str, size: [f32; 2], right: Option<&str>, set: impl FnOnce(&mut App)) {
+    let dir = std::env::temp_dir().join("game-server");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/config.ts"), "export const port = 7777;\n").unwrap();
+    let cfg = Cfg { name: "Sara".into(), dir: dir.to_string_lossy().into(), ready: true, ..Default::default() };
+    let mut h = Harness::builder()
+        .with_size(size)
+        .with_step_dt(0.1)
+        .allow_missing_glyphs()
+        .wgpu()
+        .build_eframe(|cc| App::new(&cc.egui_ctx, cfg, false));
+    let app = h.state_mut();
+    *app.status.lock().unwrap() = [Status::Ready, Status::Ready, Status::Ready];
+    let log = |n, task: &str| Log {
+        at: now() - n * 4000,
+        task: task.into(),
+        peer: "Omar (Codex)".into(),
+        items: items(),
+        ..Default::default()
+    };
+    app.logs = Some(vec![log(2, "Connection refused on port 7777"), log(30, "Login loops after the update")]);
+    set(app);
+    h.run_steps(20);
+    if let Some(r) = right {
+        h.get_by_label(r).click_secondary();
+        h.run_steps(10);
+    }
+    std::fs::create_dir_all("shots").unwrap();
+    h.render().expect("render").save(format!("shots/{name}.png")).unwrap();
+}
+
+fn small(name: &str, set: impl FnOnce(&mut App)) {
+    sized(name, [900.0, 600.0], None, set);
+}
+
+fn menu(name: &str, on: &str, set: impl FnOnce(&mut App)) {
+    sized(name, [1220.0, 800.0], Some(on), set);
+}
+
 #[test]
 fn start() {
     let film = |light: bool, name: &str| {

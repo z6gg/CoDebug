@@ -66,7 +66,7 @@ pub fn news(text: &str, ver: &str) -> String {
 }
 
 /// Reads what GitHub says about the newest release.
-fn read(v: &Value, now: &str) -> Result<Option<New>, String> {
+pub fn read(v: &Value, now: &str) -> Result<Option<New>, String> {
     let odd = "The answer from GitHub made no sense";
     let ver = v["tag_name"].as_str().ok_or(odd)?.trim_start_matches('v').to_owned();
     if parts(&ver) <= parts(now) {

@@ -3,9 +3,9 @@
 use std::path::Path;
 use std::time::Duration;
 
-use duobug::agent::{Access, Kind, Status};
-use duobug::core::{Mood, Phase, State};
-use duobug::store::Cfg;
+use duobug::agent::{Access, Ask, Kind, Status, What};
+use duobug::core::{Item, Mood, Peer, Phase, Role, Sort, State};
+use duobug::store::{Cfg, Log, With};
 use duobug::ui::{App, Tab};
 use eframe::egui;
 use egui_kittest::Harness;
@@ -226,4 +226,110 @@ fn a_friend_calls() {
     b.state().pals.list.lock().unwrap().calls.clear();
     assert_eq!(b.state().tab, Tab::Session);
     until(&mut a, &mut b, "solution", |a, b| [a, b].iter().all(|h| look(h, |s| s.mood == Mood::Solved)));
+}
+
+/// What is asked opens above the text box and covers the end of the chat, it does not push it.
+#[test]
+fn the_chat_stays_put() {
+    let dir = agents();
+    let mut h = window(Kind::Claude, &dir, "");
+    let long = |n: usize| Item::new(n % 2 == 0, Sort::Agent, "Claude", &"One more line of words. ".repeat(12 + n % 5));
+    let core = h.state().core.clone();
+    {
+        let mut s = core.state.lock().unwrap();
+        (s.phase, s.agent, s.up, s.task) = (Phase::Live, "Claude".into(), true, "the port is closed".into());
+        s.peers = vec![Peer { id: 1, name: "Omar".into(), agent: "Codex".into(), up: true, files: true, ..Default::default() }];
+        s.items = (0..30).map(long).collect();
+    }
+    h.run_steps(120);
+    let at = h.state().chat.off;
+    assert!(at > 500.0);
+    let ask =
+        Ask { id: "1".into(), what: What::Run, title: "Run a command".into(), detail: "npm test".into(), ..Default::default() };
+    core.state.lock().unwrap().asks = vec![ask];
+    for _ in 0..90 {
+        h.run_steps(1);
+        assert!((h.state().chat.off - at).abs() < 1.0, "{} is not {at}", h.state().chat.off);
+    }
+    core.state.lock().unwrap().asks.clear();
+    for _ in 0..90 {
+        h.run_steps(1);
+        assert!((h.state().chat.off - at).abs() < 1.0, "{} is not {at}", h.state().chat.off);
+    }
+    // something new moves it up, and never back down
+    let mut last = at;
+    core.state.lock().unwrap().items.push(Item::new(true, Sort::Human, "Ann", "hello"));
+    for _ in 0..90 {
+        h.run_steps(1);
+        assert!(h.state().chat.off >= last - 0.5, "{} is back from {last}", h.state().chat.off);
+        last = h.state().chat.off;
+    }
+    assert!(last > at + 20.0);
+}
+
+#[test]
+fn files_are_made_and_renamed() {
+    let dir = std::env::temp_dir().join(format!("duobug-tab-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("a.txt"), "hi").unwrap();
+    let mut h = window(Kind::Claude, &dir, "");
+    let name = |h: &mut Win, s: &str| {
+        h.run_steps(3);
+        h.get_by_label("Name").type_text(s);
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+    };
+    click(&mut h, "Files");
+    h.run_steps(10);
+    click(&mut h, "New file");
+    name(&mut h, "docs/todo.md");
+    assert!(dir.join("docs/todo.md").is_file());
+    click(&mut h, "src");
+    click(&mut h, "New folder");
+    name(&mut h, "parts");
+    assert!(dir.join("src/parts").is_dir());
+
+    h.get_by_label("a.txt").click_secondary();
+    h.run_steps(4);
+    click(&mut h, "Duplicate");
+    assert_eq!(std::fs::read_to_string(dir.join("a copy.txt")).unwrap(), "hi");
+    h.run_steps(4);
+    h.get_by_label("a copy.txt").click_secondary();
+    h.run_steps(4);
+    click(&mut h, "Delete");
+    h.run_steps(10);
+    click(&mut h, "Keep it");
+    assert!(dir.join("a copy.txt").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// From a past session straight back into it, without the friend.
+#[test]
+fn a_past_session_opens_again() {
+    let dir = agents();
+    let mut h = window(Kind::Claude, &dir, "");
+    let log = Log {
+        at: 5,
+        task: "the port is closed".into(),
+        items: vec![Item::new(false, Sort::Agent, "Codex", "I opened it")],
+        role: Some(Role::Pair),
+        kind: Some(Kind::Claude),
+        with: vec![With { id: "x".into(), name: "Omar".into(), agent: "Codex".into() }],
+        ..Default::default()
+    };
+    h.state_mut().logs = Some(vec![log]);
+    h.state_mut().tab = Tab::History;
+    h.run_steps(20);
+    click(&mut h, "Continue");
+    for _ in 0..200 {
+        h.run_steps(1);
+        if look(&h, |s| s.phase == Phase::Live) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(look(&h, |s| s.back && s.items[0].text == "I opened it" && s.peers[0].name == "Omar"));
+    assert_eq!(h.state().tab, Tab::Session);
+    click(&mut h, "End session");
 }

@@ -305,7 +305,7 @@ impl App {
         });
     }
 
-    fn crowd(&self) -> usize {
+    pub fn crowd(&self) -> usize {
         self.core.state.lock().unwrap().peers.len()
     }
 

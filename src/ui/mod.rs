@@ -177,7 +177,7 @@ pub struct App {
     /// the session on screen has the whole PC, whatever is picked since
     base: Option<bool>,
     /// what each agent can run on, once we asked it
-    models: Arc<Mutex<[Option<Vec<Model>>; 3]>>,
+    pub models: Arc<Mutex<[Option<Vec<Model>>; 3]>>,
     looked: [bool; 3],
     asked_dir: Option<mpsc::Receiver<Option<PathBuf>>>,
     giving: Option<mpsc::Receiver<Option<Vec<PathBuf>>>>,
@@ -491,7 +491,7 @@ impl App {
         if self.live() {
             return self.give(all, now);
         }
-        let f = &all[0];
+        let f = all[0].as_path();
         let Some(dir) = (if f.is_dir() { Some(f) } else { f.parent() }) else { return };
         if self.core.state.lock().unwrap().phase != Phase::Idle {
             return self.tell("Wait until your friend is here", now);
@@ -671,9 +671,9 @@ impl App {
             }
             self.asked_dir = None;
         }
-        let drop: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
-        if !drop.is_empty() {
-            self.dropped(drop, now);
+        let fell: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        if !fell.is_empty() {
+            self.dropped(fell, now);
         }
         self.chosen(now);
         self.look_out(ctx, now);
