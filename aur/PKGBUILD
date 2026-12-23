@@ -6,7 +6,7 @@ pkgrel=1
 pkgdesc="Your AI agent and your friends' agents, working together across all your PCs"
 arch=('x86_64')
 url='https://github.com/z6gg/Duobug'
-license=('LicenseRef-none')
+license=('GPL-3.0-or-later')
 depends=('gcc-libs' 'glibc' 'hicolor-icon-theme' 'libx11' 'libxcursor' 'libxi' 'libxkbcommon' 'libxkbcommon-x11'
          'vulkan-icd-loader' 'wayland' 'xdg-desktop-portal')
 optdepends=('claude-code: work with Claude, the app can also install it for you'

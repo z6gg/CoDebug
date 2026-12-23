@@ -10,6 +10,7 @@
 [![Build](https://img.shields.io/github/actions/workflow/status/z6gg/Duobug/build.yml?branch=main&style=flat-square&label=build)](../../actions/workflows/build.yml)
 [![Downloads](https://img.shields.io/github/downloads/z6gg/Duobug/total?style=flat-square&color=82acf8)](../../releases)
 ![Windows and Linux](https://img.shields.io/badge/Windows%20%7C%20Linux-3a3a42?style=flat-square)
+[![License](https://img.shields.io/badge/license-GPL%20v3-3a3a42?style=flat-square)](LICENSE)
 [![Made with Rust](https://img.shields.io/badge/made%20with-Rust-3a3a42?style=flat-square&logo=rust)](src)
 
 [Download](../../releases/latest) · [Quick start](#quick-start) · [Remote](#remote) · [Security](#security) · [Linux](#linux)
@@ -182,3 +183,11 @@ It is all Rust. GitHub Actions builds and tests every push on Windows, Linux and
 | `src/pals.rs` | the friend list |
 
 The clip and the pictures on this page are drawn by the app itself, see [film.yml](.github/workflows/film.yml).
+
+## License
+
+Copyright (C) 2026 z6
+
+Duobug is free software under the [GNU General Public License](LICENSE), version 3 or later. You can use, change and share it, and versions you share have to stay open source under the same license. It comes without any warranty.
+
+The fonts have their own license, the [SIL Open Font License](assets/fonts-license.txt).

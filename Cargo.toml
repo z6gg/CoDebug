@@ -4,6 +4,7 @@ version = "2.1.0"
 edition = "2024"
 description = "Your AI agent and your friends' agents, working together across all your PCs"
 repository = "https://github.com/z6gg/Duobug"
+license = "GPL-3.0-or-later"
 
 [lib]
 name = "duobug"

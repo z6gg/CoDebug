@@ -71,7 +71,7 @@ jobs:
         run: |
           v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           mkdir "duobug-$v"
-          cp target/release/duobug assets/duobug.desktop assets/icon.png assets/fonts-license.txt "duobug-$v/"
+          cp target/release/duobug assets/duobug.desktop assets/icon.png assets/fonts-license.txt LICENSE "duobug-$v/"
           tar czf "duobug-$v-linux-x86_64.tar.gz" "duobug-$v"
       - uses: actions/upload-artifact@v4
         with:
