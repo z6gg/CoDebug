@@ -7,7 +7,7 @@ use eframe::egui::{
 use egui_phosphor::regular as ic;
 
 use super::motion::{flow, grow, hop, hop_from, stretch, swap, tone};
-use super::parts::{Look, btn, cut, icon_btn, mix, nav, nav_row, say, seg_in};
+use super::parts::{Look, btn, context, cut, icon_btn, mix, nav, nav_row, say, seg_in};
 use super::theme::{Pal, med, reg};
 use super::{App, Relay, Tab, history, intro};
 use crate::core::{Do, Phase};
@@ -165,7 +165,7 @@ impl App {
             Tab::Files => "Files".into(),
             Tab::Changes => "Changes".into(),
             Tab::Run => "Run".into(),
-            Tab::History => self.logs.iter().flatten().nth(self.log_at).map_or("Past session".into(), |l| l.task.clone()),
+            Tab::History => self.logs.iter().flatten().nth(self.log_at).map_or("Past session".into(), |l| l.title().to_owned()),
             Tab::Friends => "Friends".into(),
             Tab::Settings => "Settings".into(),
         };
@@ -229,7 +229,7 @@ impl App {
             .show_separator_line(false)
             .frame(Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 6, bottom: 10 }))
             .show(ui, |ui| {
-                if nav(ui, p, ic::GEAR_SIX, "Settings", "", self.tab == Tab::Settings, false) {
+                if nav(ui, p, ic::GEAR_SIX, "Settings", "", self.tab == Tab::Settings, false).clicked() {
                     self.go_to(Tab::Settings, now);
                 }
             });
@@ -249,8 +249,9 @@ impl App {
             let on = self.tab == Tab::Session;
             let under = ui.painter().add(Shape::Noop);
             let mut open: Option<Rect> = None;
-            let (r, _, hit) = nav_row(ui, p, icon, name, "", on, self.seen.stuck() && !on);
-            if hit {
+            let (_, res) = nav_row(ui, p, icon, name, "", on, self.seen.stuck() && !on);
+            let r = res.rect;
+            if res.clicked() {
                 self.go_to(Tab::Session, now);
             }
             open = open.or(on.then_some(r));
@@ -260,11 +261,11 @@ impl App {
             };
             let word = if there > 0 { format!("{there} online") } else { String::new() };
             let on = self.tab == Tab::Friends;
-            let (f, _, hit) = nav_row(ui, p, ic::USERS, "Friends", &word, on, new);
-            if hit {
+            let (_, res) = nav_row(ui, p, ic::USERS, "Friends", &word, on, new);
+            if res.clicked() {
                 self.go_to(Tab::Friends, now);
             }
-            open = open.or(on.then_some(f));
+            open = open.or(on.then_some(res.rect));
             let n = self.changes.lock().unwrap().len();
             let count = if n > 0 { n.to_string() } else { String::new() };
             // while our agent works elsewhere, the folder on this PC has no part in it
@@ -278,11 +279,11 @@ impl App {
                         break;
                     }
                     let on = self.tab == t;
-                    let (r, _, hit) = nav_row(ui, p, icon, name, note, on, false);
-                    if hit {
+                    let (_, res) = nav_row(ui, p, icon, name, note, on, false);
+                    if res.clicked() {
                         self.go_to(t, now);
                     }
-                    open = open.or(on.then_some(r));
+                    open = open.or(on.then_some(res.rect));
                 }
             });
             // one mark for all of them, it glides to the open page
@@ -297,7 +298,8 @@ impl App {
             ui.add_space(18.0);
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
             ui.painter().text(pos2(r.left() + 11.0, r.center().y), Align2::LEFT_CENTER, "Past sessions", med(12.5), p.faint);
-            let mut hit = None;
+            let (mut hit, mut deed) = (None, None);
+            let free = !self.live();
             ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 let logs = self.logs.as_deref().unwrap_or_default();
                 if logs.is_empty() {
@@ -311,15 +313,22 @@ impl App {
                     let k = hop_from(ui.ctx(), Id::unique(("log", l.at)), 0.0, 1.0, 0.45, p.still);
                     ui.push_id(l.at, |ui| {
                         ui.multiply_opacity(k);
-                        if nav(ui, p, "", &l.task, &history::ago(l.at), on, false) {
+                        let ago = history::ago(l.at);
+                        let note = if l.pin { format!("{}  {ago}", ic::PUSH_PIN) } else { ago };
+                        let res = nav(ui, p, "", l.title(), &note, on, false);
+                        if res.clicked() {
                             hit = Some(n);
                         }
+                        context(&res, |ui| deed = history::deeds(ui, p, l, free).map(|d| (n, d)).or(deed));
                     });
                 }
             });
             if let Some(n) = hit {
                 self.log_at = n;
                 (self.tab, self.tab_at) = (Tab::History, now);
+            }
+            if let Some((n, d)) = deed {
+                self.past(ui.ctx(), n, d, now);
             }
         });
     }

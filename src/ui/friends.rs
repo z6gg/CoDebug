@@ -11,7 +11,6 @@ use egui_phosphor::regular as ic;
 use super::glow::ring;
 use super::motion::{arrive, flow, grow, hop, hop_from, remember};
 use super::parts::{Look, boxed, btn, btn_on, card, column, cut, edit, icon_btn, mix, say};
-use super::pass::lit;
 use super::theme::{Pal, bold, hex, med, mono, reg};
 use super::{App, Tab};
 use crate::core::{Do, Phase, Role};
@@ -232,7 +231,7 @@ impl App {
                                     paint.circle_stroke(at, 16.0, Stroke::new(1.0, p.line));
                                     paint.text(at, Align2::CENTER_CENTER, ic::HOURGLASS_MEDIUM, reg(15.0), p.faint);
                                 });
-                                two(ui, p, &format!("Code …{}", tail(&c.id)), "Waiting for them to accept", p.faint, |ui| {
+                                two(ui, p, &self.code_of(&c.id), "Waiting for them to accept", p.faint, |ui| {
                                     if btn(ui, p, Look::Quiet, "", "Take back").clicked() {
                                         self.pals.act(pals::Do::Drop(c.id.clone()));
                                     }
@@ -246,10 +245,14 @@ impl App {
         });
     }
 
+    fn code_of(&self, id: &str) -> String {
+        self.pals.list.lock().unwrap().codes.get(id).map_or("New here".into(), |c| format!("Friend code {c}"))
+    }
+
     fn wish(&mut self, ui: &mut Ui, p: &Pal, c: &Card, name: &str) {
         let r = row(ui, p, |ui| {
             spot(ui, |paint, at| face(paint, at, 17.0, &c.id, name, 1.0));
-            two(ui, p, &format!("{name} wants to be friends"), &format!("Their code ends in {}", tail(&c.id)), p.muted, |ui| {
+            two(ui, p, &format!("{name} wants to be friends"), &self.code_of(&c.id), p.muted, |ui| {
                 if btn(ui, p, Look::Main, ic::CHECK, "Accept").clicked() {
                     self.pals.act(pals::Do::Yes(c.id.clone()));
                 }
@@ -270,16 +273,17 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let fresh = now - self.gave < 1.6;
                     let (pic, word) = if fresh { (ic::CHECK, "Copied") } else { (ic::COPY, "Copy friend code") };
-                    if btn_on(ui, p, Look::Plain, pic, word, me.is_some()).clicked()
-                        && let Some(m) = me
+                    let code = me.and_then(|m| self.pals.list.lock().unwrap().codes.get(&m.id).cloned());
+                    if btn_on(ui, p, Look::Plain, pic, word, code.is_some()).clicked()
+                        && let Some(c) = &code
                     {
-                        ui.ctx().copy_text(pals::code(&m.id));
+                        ui.ctx().copy_text(c.clone());
                         self.gave = now;
                         ui.ctx().request_repaint_after_secs(1.7);
                     }
                     let r = ui.available_rect_before_wrap();
-                    match me {
-                        Some(m) => lit(ui, p, r, &pals::code(&m.id), 15.0, 1.0),
+                    match &code {
+                        Some(c) => tiles(ui, p, r, c),
                         None => {
                             cut(ui.painter(), r.left_center(), r.width(), "Getting it", reg(14.0), p.faint);
                         }
@@ -306,7 +310,16 @@ impl App {
                 }
             });
             if !self.pal_in.trim().is_empty() && pals::parse(&self.pal_in).is_none() {
-                say(ui, "That is not a friend code. It starts with cdf-", reg(13.0), p.bad);
+                say(ui, "That is not a friend code. It looks like PAL-K7Q-2MX-4TB", reg(13.0), p.bad);
+            }
+            if let Some(m) = me {
+                ui.horizontal(|ui| {
+                    say(ui, "A friend with Duobug 2.1 or older needs the long one.", reg(13.0), p.faint);
+                    if btn(ui, p, Look::Quiet, "", "Copy long code").clicked() {
+                        ui.ctx().copy_text(pals::long(&m.id));
+                        self.tell("Copied", now);
+                    }
+                });
             }
         });
     }
@@ -449,9 +462,21 @@ impl App {
     }
 }
 
-/// The end of a code, enough to compare it by eye.
-fn tail(id: &str) -> &str {
-    &id[id.len().saturating_sub(6)..]
+/// A friend code, in tiles so nobody takes it for the code of a session.
+fn tiles(ui: &Ui, p: &Pal, r: egui::Rect, code: &str) {
+    let paint = ui.painter();
+    let mut x = r.left();
+    for (n, s) in code.split('-').enumerate() {
+        let (font, ink) = if n == 0 { (med(14.0), p.muted) } else { (mono(17.0), p.friend) };
+        let g = paint.layout_no_wrap(s.into(), font, ink);
+        let pad = if n == 0 { 0.0 } else { 11.0 };
+        let b = egui::Rect::from_min_size(egui::pos2(x, r.center().y - 17.0), vec2(g.size().x + 2.0 * pad, 34.0));
+        if n > 0 {
+            paint.rect_filled(b, 9, p.friend_dim);
+        }
+        paint.galley(egui::pos2(b.left() + pad, b.center().y - g.size().y / 2.0), g, ink);
+        x = b.right() + if n == 0 { 10.0 } else { 6.0 };
+    }
 }
 
 fn row(ui: &mut Ui, p: &Pal, add: impl FnOnce(&mut Ui)) -> egui::Rect {
@@ -477,7 +502,6 @@ fn two(ui: &mut Ui, p: &Pal, name: &str, sub: &str, ink: Color32, add: impl FnOn
         add(ui);
         let r = ui.available_rect_before_wrap();
         cut(ui.painter(), egui::pos2(r.left() + 4.0, r.center().y - 9.0), r.width() - 10.0, name, med(14.5), p.text);
-        let font = if sub.starts_with("Their code") { mono(12.0) } else { reg(12.5) };
-        cut(ui.painter(), egui::pos2(r.left() + 4.0, r.center().y + 10.0), r.width() - 10.0, sub, font, ink);
+        cut(ui.painter(), egui::pos2(r.left() + 4.0, r.center().y + 10.0), r.width() - 10.0, sub, reg(12.5), ink);
     });
 }

@@ -119,12 +119,17 @@ pub fn body(ui: &mut Ui, p: &Pal, s: &str) {
 }
 
 /// How wide a message is drawn, up to `max`.
-pub fn width(ui: &Ui, s: &str, max: f32) -> f32 {
-    let wide = |l: &str| ui.painter().layout_no_wrap(l.to_owned(), reg(14.0), Color32::WHITE).size().x + 4.0;
+pub fn width(ui: &Ui, p: &Pal, s: &str, max: f32) -> f32 {
     if s.contains("```") {
         return max;
     }
-    s.lines().map(wide).fold(60.0, f32::max).min(max)
+    let wide = |l: &str| {
+        let mut job = inline(p, l, p.text, 14.0);
+        job.wrap.max_width = max;
+        ui.painter().layout_job(job).size().x
+    };
+    let lines = s.lines().flat_map(|l| if rtl(l) { rtl_lines(ui, l, &reg(14.0), max) } else { vec![l.to_owned()] });
+    (lines.map(|l| wide(&l)).fold(0.0, f32::max).ceil() + 1.0).min(max)
 }
 
 /// A title for a place with one short line, in the order it is drawn.

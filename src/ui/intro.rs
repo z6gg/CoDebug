@@ -55,6 +55,8 @@ pub struct Intro {
     /// how much there is of each tile and of each light
     seen: [f32; 2],
     lit: [f32; 2],
+    /// the signs in the tiles are only there while the app starts
+    marks: f32,
 }
 
 impl Intro {
@@ -75,6 +77,7 @@ impl Intro {
             glow: 1.0,
             seen: [0.0; 2],
             lit: [0.0; 2],
+            marks: 1.0,
         }
     }
 
@@ -85,7 +88,7 @@ impl Intro {
 
     /// Straight to the first question, for running the setup again.
     pub fn setup() -> Self {
-        Self { t: 9.0, clock: 9.0, step: 1, word: 0.0, seen: [1.0; 2], lit: [1.0; 2], ..Self::new(true) }
+        Self { t: 9.0, clock: 9.0, step: 1, word: 0.0, seen: [1.0; 2], lit: [1.0; 2], marks: 0.0, ..Self::new(true) }
     }
 
     pub fn go(&mut self, step: usize) {
@@ -141,6 +144,8 @@ impl Intro {
         let near = |speed: f32| 1.0 - (-dt * speed).exp();
         self.word += (word - self.word) * near(6.5);
         self.glow += (glow - self.glow) * near(1.4);
+        let marks = (self.step == 0 && self.out.is_none()) as u8 as f32;
+        self.marks += (marks - self.marks) * near(6.0);
         for (n, s) in self.seen.iter_mut().enumerate() {
             let from = if film { acts[n] } else { 0.05 };
             *s += (((self.t > from) as u8 as f32) - *s) * near(if film { 2.6 } else { 7.0 });
@@ -298,7 +303,7 @@ impl App {
         self.tide.draw(&paint, r, 0.0, p);
         if let Some(d) = &i.logo {
             let tiles = d.tiles();
-            self.logo.duo(&paint, d, i.seen);
+            self.logo.duo(&paint, d, i.seen, i.marks);
             let gone = 1.0 - soft(span(t, acts[2] - 0.15, acts[2] + 0.35));
             for (n, s) in ["Your agent", "Your friend's agent"].into_iter().enumerate() {
                 let e = t - acts[n] - 0.35;
@@ -381,7 +386,7 @@ impl App {
             paint.rect_filled(r, 0, p.bg.gamma_multiply(soft(t / hide)));
         }
         if t < stay {
-            self.logo.duo(&paint, d, [1.0; 2]);
+            self.logo.duo(&paint, d, [1.0; 2], 0.0);
         } else {
             self.logo.draw(&paint, mid, size * left, 1.0);
         }
@@ -415,7 +420,7 @@ impl App {
         self.tide.draw(&thin, r, 0.0, p);
 
         if let Some(d) = &i.logo {
-            self.logo.duo(&paint, d, i.seen);
+            self.logo.duo(&paint, d, i.seen, i.marks);
         }
         let from = pos2(r.center().x, i.y.at);
         word(&paint, from + vec2(0.0, i.size.at / 2.0 + 44.0), p, 9.0, i.word * (1.0 - soft(span(k, 0.0, 0.22))));

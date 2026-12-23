@@ -756,6 +756,13 @@ impl Acp {
         let raw = &t["rawInput"];
         let cmd = raw["command"].as_str().or(raw["CommandLine"].as_str());
         let title = txt(&t["title"]);
+        // newer versions call every connected tool "execute", which is not a command on this PC
+        let name = t["name"].as_str();
+        if name.map_or(raw["ServerName"].is_string(), |n| n == "call_mcp_tool" || n.starts_with("mcp_")) {
+            let tool = raw["ToolName"].as_str().or(name).unwrap_or_default();
+            let a = if raw["Arguments"].is_null() { raw } else { &raw["Arguments"] };
+            return (What::Other, format!("Use the tool {tool}"), a.to_string());
+        }
         match t["kind"].as_str().unwrap_or_default() {
             "edit" | "delete" | "move" => {
                 let mut d: Vec<String> = t["locations"]
@@ -958,6 +965,20 @@ mod tests {
         let r = &o.send[0]["response"]["response"];
         assert_eq!(r["updatedPermissions"][0]["destination"], "session");
         assert_eq!(r["updatedInput"]["command"], "npm test");
+    }
+
+    #[test]
+    fn antigravity_tools_are_not_commands() {
+        let (mut c, mut o) = (Acp::new("/p".into()), Turn::default());
+        let ask = |call: Value| json!({"id": "1", "method": "session/request_permission", "params": {"toolCall": call, "options": []}});
+        c.line(
+            &ask(json!({"toolCallId": "c0", "name": "call_mcp_tool", "kind": "execute", "title": "MCP Tool about_pc",
+            "rawInput": {"Arguments": {"why": "to look"}, "ServerName": "friend", "ToolName": "about_pc"}})),
+            &mut o,
+        );
+        c.line(&ask(json!({"name": "run_command", "kind": "execute", "rawInput": {"CommandLine": "dir"}})), &mut o);
+        let all: Vec<What> = o.ev.iter().map(|e| if let Ev::Ask(a) = e { a.what } else { panic!() }).collect();
+        assert_eq!(all, [What::Other, What::Run]);
     }
 
     #[test]

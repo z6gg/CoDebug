@@ -30,6 +30,7 @@ fn pals(app: &App, call: bool) {
     let mut l = app.pals.list.lock().unwrap();
     let f = |n: u8, name: &str, on, busy| Friend { id: card(n).id, name: name.into(), on, busy, ..Default::default() };
     l.me = Some(card(0));
+    l.codes.insert(card(0).id, "PAL-K7Q-2MX-4TB".into());
     l.friends = vec![f(1, "Omar", true, false), f(2, "Laila", true, true), f(3, "Youssef", false, false)];
     if call {
         l.calls = vec![pals::Call {
@@ -193,13 +194,11 @@ fn far(s: &mut State, role: Role) {
             "The game stops because another program already uses port **7777**. I will look for which one it is.",
             None,
         ),
-        item(
-            !lead,
-            Sort::Human,
-            if lead { "Omar to your agent" } else { "Omar" },
-            "It started after I installed the new launcher",
-            None,
-        ),
+        Item {
+            to: Some((lead, "Claude".into())),
+            ..item(!lead, Sort::Human, "Omar", "It started after I installed the new launcher", None)
+        },
+        item(lead, Sort::Human, "Sara", "ok", None),
         deed(
             "Run a command",
             "Get-NetTCPConnection -LocalPort 7777",
@@ -267,6 +266,7 @@ fn picture(to: &str, scale: f32, steps: usize, light: bool, click: Option<&str>,
         peer: "Omar (Codex)".into(),
         solved: true,
         items: items(),
+        ..Default::default()
     };
     app.logs = Some(vec![
         old(2, "Connection refused on port 7777"),
@@ -351,7 +351,10 @@ fn screens() {
         });
     }
     shot("20-friends-empty", false, |a| {
-        a.pals.list.lock().unwrap().me = Some(card(0));
+        let mut l = a.pals.list.lock().unwrap();
+        l.me = Some(card(0));
+        l.codes.insert(card(0).id, "PAL-K7Q-2MX-4TB".into());
+        drop(l);
         a.tab = Tab::Friends;
     });
     shot("3-session", false, |a| state(a, live));

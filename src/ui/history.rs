@@ -1,13 +1,56 @@
-use eframe::egui::{self, Frame, ScrollArea, Ui};
+use eframe::egui::{self, Frame, Key, ScrollArea, Ui};
 use egui_phosphor::regular as ic;
 
-use super::App;
-use super::motion::arrive;
-use super::parts::{self, Look, btn, say};
+use super::motion::{arrive, dialog};
+use super::parts::{self, Look, btn, entry, field, rule, say};
 use super::text;
 use super::theme::{Pal, bold, reg};
-use crate::core::Sort;
-use crate::store;
+use super::{App, Tab};
+use crate::core::{Do, Phase, Sort};
+use crate::store::{self, Log};
+
+/// What the menu of a past session can do.
+#[derive(Clone, Copy)]
+pub enum Deed {
+    Open,
+    Again,
+    Name,
+    Pin,
+    Copy,
+    Save,
+    Drop,
+}
+
+/// `free` when no session is going on, so another one could start.
+pub fn deeds(ui: &mut Ui, p: &Pal, l: &Log, free: bool) -> Option<Deed> {
+    ui.spacing_mut().item_spacing.y = 1.0;
+    let (pin, unpin) = ((ic::PUSH_PIN, "Pin to the top"), (ic::PUSH_PIN_SLASH, "Unpin"));
+    let pin = if l.pin { unpin } else { pin };
+    let mut hit = None;
+    for (icon, name, d) in [
+        (ic::CHAT_CIRCLE_DOTS, "Open", Deed::Open),
+        (ic::ARROW_COUNTER_CLOCKWISE, "Use this task again", Deed::Again),
+        (ic::PENCIL_SIMPLE, "Rename", Deed::Name),
+        (pin.0, pin.1, Deed::Pin),
+        (ic::COPY, "Copy as text", Deed::Copy),
+        (ic::FLOPPY_DISK, "Save as a file", Deed::Save),
+    ] {
+        if matches!(d, Deed::Again) && !free {
+            continue;
+        }
+        if matches!(d, Deed::Name | Deed::Copy) {
+            rule(ui, p);
+        }
+        if entry(ui, p, icon, name, p.text) {
+            hit = Some(d);
+        }
+    }
+    rule(ui, p);
+    if entry(ui, p, ic::TRASH, "Delete", p.bad) {
+        hit = Some(Deed::Drop);
+    }
+    hit
+}
 
 /// Short, for the end of a sidebar row: 5m, 3h, 12d.
 pub fn ago(at: u64) -> String {
@@ -20,15 +63,125 @@ pub fn ago(at: u64) -> String {
 }
 
 impl App {
+    pub fn past(&mut self, ctx: &egui::Context, n: usize, d: Deed, now: f64) {
+        let Some(l) = self.logs.iter().flatten().nth(n).cloned() else { return };
+        match d {
+            Deed::Open => (self.log_at, self.tab, self.tab_at) = (n, Tab::History, now),
+            Deed::Again => {
+                if self.core.state.lock().unwrap().phase == Phase::Ended {
+                    self.core.act(Do::Reset);
+                }
+                *(if self.cfg.remote { &mut self.cfg.errand } else { &mut self.cfg.task }) = l.task;
+                self.go_to(Tab::Session, now);
+            }
+            Deed::Name => self.naming = Some((l.at, l.title().into())),
+            Deed::Pin => self.change(l.at, |l| l.pin = !l.pin),
+            Deed::Copy => {
+                ctx.copy_text(l.markdown());
+                self.tell("Copied", now);
+            }
+            Deed::Save => {
+                let (list, wake) = (self.pals.list.clone(), self.wake.clone());
+                std::thread::spawn(move || {
+                    let name: String = l.title().chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).take(60).collect();
+                    let name = format!("{}.md", name.split_whitespace().collect::<Vec<_>>().join(" "));
+                    let Some(f) = rfd::FileDialog::new().set_title("Save this chat").set_file_name(name).save_file() else { return };
+                    let word = match std::fs::write(&f, l.markdown()) {
+                        Ok(()) => format!("Saved as {}", f.file_name().unwrap_or_default().to_string_lossy()),
+                        Err(e) => format!("Could not save it: {e}"),
+                    };
+                    list.lock().unwrap().news.push(word);
+                    wake();
+                });
+            }
+            Deed::Drop => self.dropping = Some(l.at),
+        }
+    }
+
+    /// Changes one past session, or takes it away, while the open one stays open.
+    fn change(&mut self, at: u64, f: impl FnOnce(&mut Log)) {
+        let open = self.logs.iter().flatten().nth(self.log_at).map(|l| l.at);
+        let Some(all) = &mut self.logs else { return };
+        if let Some(l) = all.iter_mut().find(|l| l.at == at) {
+            f(l);
+            if self.probe {
+                store::keep(l);
+            }
+        }
+        store::order(all);
+        self.log_at = all.iter().position(|l| Some(l.at) == open).unwrap_or(0);
+    }
+
+    fn drop_log(&mut self, at: u64, now: f64) {
+        let open = self.logs.iter().flatten().nth(self.log_at).map(|l| l.at);
+        let Some(all) = &mut self.logs else { return };
+        all.retain(|l| l.at != at);
+        self.log_at = all.iter().position(|l| Some(l.at) == open).unwrap_or(0);
+        if self.probe {
+            store::forget(at);
+        }
+        if open == Some(at) && self.tab == Tab::History {
+            self.go_to(Tab::Session, now);
+        }
+    }
+
+    /// The boxes for a new name and for deleting.
+    pub fn past_box(&mut self, ctx: &egui::Context, p: &Pal, frame: Frame, now: f64) {
+        if let Some((at, mut name)) = self.naming.take() {
+            let (mut yes, mut no) = (false, false);
+            let m = dialog(ctx, "log-name", frame, p.still, |ui| {
+                ui.set_width(400.0);
+                say(ui, "Rename this chat", bold(20.0), p.text);
+                ui.add_space(4.0);
+                let r = field(ui, p, "log-name-in", &mut name, "Its name", 400.0);
+                ui.ctx().accesskit_node_builder(r.id, |b| b.set_label("Chat name"));
+                yes = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                if ui.memory(|m| m.focused().is_none()) && !yes {
+                    r.request_focus();
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    yes |= btn(ui, p, Look::Main, "", "Rename").clicked();
+                    no = btn(ui, p, Look::Quiet, "", "Cancel").clicked();
+                });
+            });
+            if yes {
+                // an empty one brings back the task
+                self.change(at, |l| l.name = name.trim().chars().take(200).collect());
+            } else if !no && !m.should_close() {
+                self.naming = Some((at, name));
+            }
+        }
+        if let Some(at) = self.dropping {
+            let (mut yes, mut no) = (false, false);
+            let name = self.logs.iter().flatten().find(|l| l.at == at).map_or(String::new(), |l| text::one(l.title()));
+            let m = dialog(ctx, "log-drop", frame, p.still, |ui| {
+                ui.set_width(400.0);
+                say(ui, "Delete this chat?", bold(20.0), p.text);
+                say(ui, &format!("\"{name}\" will be gone for good."), reg(14.0), p.muted);
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    yes = btn(ui, p, Look::Bad, ic::TRASH, "Delete it").clicked();
+                    no = btn(ui, p, Look::Quiet, "", "Keep it").clicked();
+                });
+            });
+            if yes {
+                self.drop_log(at, now);
+            }
+            if yes || no || m.should_close() {
+                self.dropping = None;
+            }
+        }
+    }
+
     pub fn history_page(&mut self, ui: &mut Ui, p: &Pal, now: f64) {
         let logs = self.logs.take().unwrap_or_default();
-        let mut gone = None;
         if let Some(l) = logs.get(self.log_at) {
             ScrollArea::vertical().id_salt(l.at).auto_shrink(false).show(ui, |ui| {
                 Frame::new().inner_margin(egui::Margin::symmetric(24, 28)).show(ui, |ui| {
                     parts::column(ui, 760.0, |ui| {
                         ui.spacing_mut().item_spacing.y = 12.0;
-                        text::line(ui, p, &l.task, p.text, 18.0);
+                        text::line(ui, p, l.title(), p.text, 18.0);
                         ui.horizontal(|ui| {
                             let how = if l.solved { "Done" } else { "Ended" };
                             say(ui, &format!("{how} with {}", l.peer), reg(13.0), if l.solved { p.ok } else { p.muted });
@@ -38,14 +191,8 @@ impl App {
                                 ui.ctx().copy_text(l.markdown());
                                 self.tell("Copied", now);
                             }
-                            let armed = self.armed.as_ref().is_some_and(|(f, t)| *f == l.at.to_string() && now - t < 4.0);
-                            let word = if armed { "Click again to delete" } else { "Delete" };
-                            if btn(ui, p, Look::Bad, ic::TRASH, word).clicked() {
-                                if armed {
-                                    gone = Some(l.at);
-                                } else {
-                                    self.armed = Some((l.at.to_string(), now));
-                                }
+                            if btn(ui, p, Look::Bad, ic::TRASH, "Delete").clicked() {
+                                self.dropping = Some(l.at);
                             }
                         });
                         ui.add_space(8.0);
@@ -55,7 +202,7 @@ impl App {
                             if i.sort == Sort::Step {
                                 i.ok = i.ok.or(Some(false));
                             }
-                            arrive(ui, |ui| parts::item(ui, p, n, &i, 1.0, true));
+                            arrive(ui, |ui| parts::item(ui, p, n, &i, 1.0, 0.0, true));
                         }
                     });
                 });
@@ -66,12 +213,6 @@ impl App {
                 say(ui, "Pick a past session", bold(20.0), p.text);
                 say(ui, "They are listed in the sidebar.", reg(14.0), p.muted);
             });
-        }
-        if let Some(at) = gone {
-            store::forget(at);
-            self.armed = None;
-            self.tab = super::Tab::Session;
-            return;
         }
         self.logs = Some(logs);
     }

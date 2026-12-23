@@ -152,6 +152,12 @@ fn main() {
                 Some("session/new") => done(json!({"sessionId": "s"})),
                 Some("session/set_mode") => done(json!({})),
                 Some("session/prompt") if !tools.is_null() => {
+                    // asks before it uses the tools, in the words of version 1.6
+                    out(json!({"jsonrpc": "2.0", "id": "1", "method": "session/request_permission", "params": {"sessionId": "s",
+                        "toolCall": {"toolCallId": "c0", "name": "call_mcp_tool", "status": "pending", "kind": "execute",
+                            "title": "MCP Tool about_pc", "rawInput": {"Arguments": {"why": "to look"}, "ServerName": "friend", "ToolName": "about_pc"}},
+                        "options": [{"optionId": "allow", "kind": "allow_once"}, {"optionId": "deny", "kind": "reject_once"}]}}));
+                    assert_eq!(lines.next().unwrap()["result"]["outcome"]["optionId"], "allow");
                     let env = tools["env"].as_array().unwrap().iter();
                     let env = env.map(|e| (e["name"].as_str().unwrap().into(), e["value"].as_str().unwrap().into())).collect();
                     let text = far(tools["command"].as_str().unwrap(), env) + "[[done]]";

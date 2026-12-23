@@ -102,21 +102,30 @@ impl Cfg {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Log {
     pub at: u64,
     pub task: String,
+    /// what the user calls it, and if it stays on top
+    pub name: String,
+    pub pin: bool,
     pub peer: String,
     pub solved: bool,
     pub items: Vec<Item>,
 }
 
 impl Log {
+    pub fn title(&self) -> &str {
+        if self.name.is_empty() { &self.task } else { &self.name }
+    }
+
     pub fn markdown(&self) -> String {
-        let mut s = format!("# {}\n\nWith {}\n", self.task, self.peer);
+        let mut s = format!("# {}\n\nWith {}\n", self.title(), self.peer);
         for i in &self.items {
             if !i.text.is_empty() {
-                s += &format!("\n**{}**\n\n{}\n", i.name, i.text);
+                let to = i.to.as_ref().map_or(String::new(), |t| format!(" to {}", t.1));
+                s += &format!("\n**{}{to}**\n\n{}\n", i.name, i.text);
             }
         }
         s
@@ -173,8 +182,13 @@ pub fn keep(l: &Log) {
 pub fn logs() -> Vec<Log> {
     let Ok(rd) = std::fs::read_dir(root().join("sessions")) else { return vec![] };
     let mut v: Vec<Log> = rd.flatten().filter_map(|e| serde_json::from_slice(&std::fs::read(e.path()).ok()?).ok()).collect();
-    v.sort_by_key(|l| std::cmp::Reverse(l.at));
+    order(&mut v);
     v
+}
+
+/// Pinned ones first, then the newest.
+pub fn order(v: &mut [Log]) {
+    v.sort_by_key(|l| std::cmp::Reverse((l.pin, l.at)));
 }
 
 pub fn forget(at: u64) {

@@ -10,7 +10,7 @@ use super::App;
 use super::home::{access, status_word};
 use super::intro::{lower, soft};
 use super::motion::{flow, hop, land};
-use super::parts::{Look, btn, ease, field, mix, number, say, switch};
+use super::parts::{Look, blend, btn, ease, field, mix, number, say, switch};
 use super::theme::{Pal, bold, day, med, mono, night, reg};
 use crate::agent::{Access, kinds};
 
@@ -272,11 +272,7 @@ fn sends(paint: &Painter, r: Rect, p: &Pal, t: f32) {
 fn works(paint: &Painter, r: Rect, p: &Pal, t: f32) {
     let (a, b) = (r.center() - vec2(68.0, 0.0), r.center() + vec2(68.0, 0.0));
     let (x1, x2, y) = (a.x + 28.0, b.x - 28.0, a.y);
-    for i in 0..16 {
-        let at = |k: i32| x1 + (x2 - x1) * k as f32 / 16.0;
-        let c = mix(p.you, p.friend, i as f32 / 16.0).gamma_multiply(0.6);
-        paint.line_segment([pos2(at(i), y), pos2(at(i + 1), y)], Stroke::new(2.0, c));
-    }
+    blend(paint, pos2(x1, y), pos2(x2, y), p.you.gamma_multiply(0.6), p.friend.gamma_multiply(0.6));
     pc(paint, a, p, true);
     pc(paint, b, p, false);
     let t = t % 5.0;

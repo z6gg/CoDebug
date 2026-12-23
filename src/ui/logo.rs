@@ -108,16 +108,16 @@ impl Logo {
         }
     }
 
-    /// At rest.
+    /// At rest, without the marks.
     pub fn draw(&self, paint: &Painter, at: Pos2, size: f32, k: f32) {
-        self.duo(paint, &Duo::new(at, size), [k; 2]);
+        self.duo(paint, &Duo::new(at, size), [k; 2], 0.0);
     }
 
-    /// On the way.
-    pub fn duo(&self, paint: &Painter, d: &Duo, [k, k2]: [f32; 2]) {
+    /// On the way. `marks` is how much there is of the signs inside the tiles.
+    pub fn duo(&self, paint: &Painter, d: &Duo, [k, k2]: [f32; 2], marks: f32) {
         let [you, friend] = d.tiles();
-        // the marks inside the tiles turn to dust when tiny, so they go
-        let mark = |r: Rect| soft(span(r.width(), 16.0, 27.0));
+        // they turn to dust when tiny, so they go
+        let mark = |r: Rect| marks * soft(span(r.width(), 16.0, 27.0));
         behind(paint, &self.tiles[1], friend, you, k2);
         behind(paint, &self.marks[1], friend, you, k2 * mark(friend));
         put(paint, &self.tiles[0], you, k);

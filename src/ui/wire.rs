@@ -1,14 +1,30 @@
 //! The strip on top: both PCs and the live line between them.
 
-use eframe::egui::{Align2, Color32, Id, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
+use eframe::egui::{Align2, Color32, Id, Painter, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use egui_phosphor::regular as ic;
 
 use super::motion::{hop, leap, swap};
-use super::parts::{cut, mix, spinner};
+use super::parts::{blend, cut, mix, spinner};
 use super::theme::{Pal, bold, med, reg};
 use crate::core::{Mood, Peer, Phase, Role, State};
 
-pub const flight: f64 = 0.9;
+pub const flight: f64 = 1.7;
+
+/// A message on its way: it grows out of one end, trails a tail while it is fast, and sinks into the other.
+fn travel(paint: &Painter, a: Pos2, b: Pos2, t: f32, c: Color32) {
+    let ride = |t: f32| leap(t * 0.8 + 0.1);
+    let (head, tail) = (a.lerp(b, ride(t)), a.lerp(b, ride((t - 0.14).max(0.0))));
+    let on = leap(t / 0.25) * leap((1.0 - t) / 0.25);
+    let long = 8.0 + (head - tail).length() * 0.3;
+    let pill = |wide: f32, more: f32, c: Color32| {
+        let s = vec2(wide, long + more) * (0.4 + 0.6 * on);
+        let s = if a.x == b.x { s } else { s.yx() };
+        paint.rect_filled(Rect::from_center_size(head, s), 9, c.gamma_multiply(on));
+    };
+    blend(paint, tail, head, c.gamma_multiply(0.0), c.gamma_multiply(on));
+    pill(15.0, 9.0, c.gamma_multiply(0.2));
+    pill(6.0, 0.0, c);
+}
 
 pub fn mood_text(agent: &str, m: Mood, note: &str) -> String {
     match m {
@@ -93,19 +109,11 @@ pub fn show(ui: &mut Ui, p: &Pal, st: &State, ready: &str, pulses: &[(f64, bool)
     }
     let line = y - 8.0;
     if live && st.up {
-        let n = 32;
-        for i in 0..n {
-            let at = |k: i32| x1 + (x2 - x1) * k as f32 / n as f32;
-            let c = mix(p.you, p.friend, i as f32 / n as f32);
-            paint.line_segment([pos2(at(i), line), pos2(at(i + 1), line)], Stroke::new(2.0, c.gamma_multiply(0.75)));
-        }
+        blend(&paint, pos2(x1, line), pos2(x2, line), p.you.gamma_multiply(0.75), p.friend.gamma_multiply(0.75));
+        let (a, b) = (pos2(x1, line), pos2(x2, line));
         for (t, me) in pulses.iter() {
-            let k = leap(((now - t) / flight) as f32);
-            let k = if *me { k } else { 1.0 - k };
-            let c = if *me { p.you } else { p.friend };
-            let at = pos2(x1 + (x2 - x1) * k, line);
-            paint.rect_filled(Rect::from_center_size(at, vec2(46.0, 18.0)), 9, c.gamma_multiply(0.22));
-            paint.rect_filled(Rect::from_center_size(at, vec2(28.0, 8.0)), 4, c);
+            let (a, b, c) = if *me { (a, b, p.you) } else { (b, a, p.friend) };
+            travel(&paint, a, b, ((now - t) / flight) as f32, c);
         }
         if !pulses.is_empty() {
             ui.ctx().request_repaint();
@@ -188,20 +196,18 @@ pub fn card(ui: &mut Ui, p: &Pal, st: &State, pulses: &[(f64, bool)], still: boo
     }
     let (a, b) = (y1 + 22.0, y2 - 22.0);
     let on = live && st.up;
-    for i in 0..12 {
-        let at = |k: i32| a + (b - a) * k as f32 / 12.0;
-        let c = if on { mix(p.you, p.friend, i as f32 / 12.0).gamma_multiply(0.7) } else { p.line };
-        if on || i % 2 == 0 {
-            paint.line_segment([pos2(x, at(i)), pos2(x, at(i + 1))], Stroke::new(2.0, c));
+    if on {
+        blend(&paint, pos2(x, a), pos2(x, b), p.you.gamma_multiply(0.7), p.friend.gamma_multiply(0.7));
+    } else {
+        for i in (0..12).step_by(2) {
+            let at = |k: i32| a + (b - a) * k as f32 / 12.0;
+            paint.line_segment([pos2(x, at(i)), pos2(x, at(i + 1))], Stroke::new(2.0, p.line));
         }
     }
     for (t, me) in pulses.iter().filter(|_| on) {
-        let k = leap(((now - t) / flight) as f32);
-        let k = if *me { k } else { 1.0 - k };
-        let c = if *me { p.you } else { p.friend };
-        let at = pos2(x, a + (b - a) * k);
-        paint.rect_filled(Rect::from_center_size(at, vec2(16.0, 22.0)), 8, c.gamma_multiply(0.22));
-        paint.rect_filled(Rect::from_center_size(at, vec2(7.0, 14.0)), 4, c);
+        let (a, b) = (pos2(x, a), pos2(x, b));
+        let (a, b, c) = if *me { (a, b, p.you) } else { (b, a, p.friend) };
+        travel(&paint, a, b, ((now - t) / flight) as f32, c);
         ui.ctx().request_repaint();
     }
     let word = match &st.path {

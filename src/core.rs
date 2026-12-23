@@ -106,12 +106,15 @@ pub struct Item {
     pub why: String,
     #[serde(default)]
     pub out: String,
+    /// what a person writes to an agent: whether it is ours, and its name
+    #[serde(default)]
+    pub to: Option<(bool, String)>,
 }
 
 impl Item {
     pub fn new(mine: bool, sort: Sort, name: &str, text: &str) -> Self {
         let (id, why, out) = Default::default();
-        Self { mine, sort, name: name.into(), text: text.into(), id, ok: None, why, out }
+        Self { mine, sort, name: name.into(), text: text.into(), id, ok: None, why, out, to: None }
     }
 }
 
@@ -400,6 +403,15 @@ impl Engine {
         self.up(|s| s.items.push(Item::new(mine, sort, name, text)));
     }
 
+    /// A person's words for the agent.
+    fn told(&self, mine: bool, name: &str, text: &str) {
+        let ours = self.role != Role::Guest;
+        self.up(|s| {
+            let who = if ours { s.agent.clone() } else { s.peer().map_or(String::new(), |q| q.agent.clone()) };
+            s.items.push(Item { to: Some((ours, who)), ..Item::new(mine, Sort::Human, name, text) });
+        });
+    }
+
     fn note(&self, text: &str) {
         self.item(true, Sort::Note, "", text);
     }
@@ -513,7 +525,7 @@ impl Engine {
             }
             Do::Tell(t) => {
                 let name = self.go.as_ref().map_or(String::new(), |g| g.name.clone());
-                self.item(true, Sort::Human, &name, &t);
+                self.told(true, &name, &t);
                 if self.role != Role::Pair {
                     // the other side sees what the agent is told, or passes it on
                     self.up(|s| s.sent += 1);
@@ -817,8 +829,8 @@ impl Engine {
             (Role::Guest, Body::Want { id, why, act }) => self.wanted(id, why, act),
             (Role::Guest, Body::Halt) => self.drop_work(),
             (Role::Guest, Body::Say(t)) => {
-                let name = format!("{} to the agent", self.name(from));
-                self.item(false, Sort::Human, &name, &t);
+                let name = self.name(from);
+                self.told(false, &name, &t);
             }
             (Role::Guest, Body::Rules { talk: Some(t), .. }) => self.up(|s| s.talk = t),
             (Role::Lead, Body::Got { id, ok, text }) if self.calls.get(&id).is_some_and(|c| c.0 == from) => {
@@ -844,7 +856,7 @@ impl Engine {
             }
             (Role::Lead, Body::Say(t)) => {
                 let name = self.name(from);
-                self.item(false, Sort::Human, &format!("{name} to your agent"), &t);
+                self.told(false, &name, &t);
                 self.up(|s| s.got += 1);
                 match self.talk {
                     Talk::Free => self.pass(from, t),
@@ -994,6 +1006,7 @@ impl Engine {
             peer: self.met.clone(),
             solved: s.mood == Mood::Solved,
             items: s.items.clone(),
+            ..Default::default()
         };
         drop(s);
         tokio::task::spawn_blocking(move || store::keep(&log));

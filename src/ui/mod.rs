@@ -1,4 +1,5 @@
 mod changes;
+mod chat;
 mod code;
 mod far;
 mod files;
@@ -127,6 +128,9 @@ pub struct App {
     wake: Wake,
     to_friend: bool,
     born: Vec<f64>,
+    pub chat: chat::Chat,
+    /// when our agent was last seen writing
+    wrote: f64,
     pulses: Vec<(f64, bool)>,
     sent: u32,
     got: u32,
@@ -142,6 +146,9 @@ pub struct App {
     diff_at: f64,
     pick: usize,
     armed: Option<(String, f64)>,
+    /// a past session that gets a new name, and one that is about to be deleted
+    naming: Option<(u64, String)>,
+    dropping: Option<u64>,
     pub log_at: usize,
     /// when to read the saved sessions again, after one was started or ended
     reload: f64,
@@ -212,6 +219,8 @@ impl App {
             wake,
             to_friend: false,
             born: vec![],
+            chat: Default::default(),
+            wrote: -9.0,
             pulses: vec![],
             sent: 0,
             got: 0,
@@ -226,6 +235,8 @@ impl App {
             diff_at: 0.0,
             pick: 0,
             armed: None,
+            naming: None,
+            dropping: None,
             log_at: 0,
             reload: 0.0,
             was_live: false,
@@ -770,12 +781,15 @@ impl App {
                 self.leaving = false;
             }
         }
+        self.past_box(ctx, p, frame, now);
         if let Some((s, at)) = &self.toast {
             let age = (now - at) as f32;
-            if age > 2.6 {
+            // long enough to read it
+            let stay = 2.0 + s.chars().count() as f32 * 0.03;
+            if age > stay {
                 self.toast = None;
             } else {
-                let go = 1.0 - ease((age - 2.3) / 0.3);
+                let go = 1.0 - ease((age - stay + 0.3) / 0.3);
                 let (t, y) = (ease(age / 0.2) * go, motion::land(age / 0.4) * go);
                 egui::Area::new(egui::Id::unique("toast"))
                     .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -30.0 + 18.0 * (1.0 - y)))

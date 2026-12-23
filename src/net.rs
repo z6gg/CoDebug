@@ -218,7 +218,37 @@ pub enum Code {
 const door: &[u8] = b"duobug/door/1";
 /// No I, L, O and U, they are too easy to mix up.
 const letters: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-type Word = [u8; 9];
+pub type Word = [u8; 9];
+
+/// Nine letters out of random bytes.
+pub fn pick(raw: &[u8; 32]) -> Word {
+    std::array::from_fn(|i| letters[raw[i] as usize % 32])
+}
+
+/// Nine letters as people type them, without the word in front.
+pub fn typed(s: &str) -> Option<Word> {
+    let same = |b| match b {
+        b'O' => b'0',
+        b'I' | b'L' => b'1',
+        b'U' => b'V',
+        b => b,
+    };
+    s.bytes().map(same).collect::<Vec<_>>().try_into().ok()
+}
+
+/// Only what counts in a short code.
+pub fn plain(s: &str) -> String {
+    s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_uppercase()).collect()
+}
+
+/// Slow on purpose, so nobody can go through all the words.
+pub fn slow(what: &str, from: &[u8]) -> [u8; 32] {
+    let mut k = blake3::derive_key(what, from);
+    for _ in 0..1 << 18 {
+        k = *blake3::hash(&k).as_bytes();
+    }
+    k
+}
 
 fn spell(w: &Word, help: bool) -> String {
     let s = String::from_utf8_lossy(w);
@@ -227,32 +257,21 @@ fn spell(w: &Word, help: bool) -> String {
 
 /// The word in a short code, and whether it lets an agent in.
 fn short(s: &str) -> Option<(Word, bool)> {
-    let s: String = s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_uppercase()).collect();
+    let s = plain(s);
     let (rest, help) = match s.strip_prefix("DUOBUG") {
         Some(r) => (r, false),
         None => (s.strip_prefix("REMOTE")?, true),
     };
-    let same = |b| match b {
-        b'O' => b'0',
-        b'I' | b'L' => b'1',
-        b'U' => b'V',
-        b => b,
-    };
-    Some((rest.bytes().map(same).collect::<Vec<_>>().try_into().ok()?, help))
+    Some((typed(rest)?, help))
 }
 
-/// The key of the door. Slow on purpose, so nobody can go through all the words.
+/// The key of the door.
 fn cut(w: &Word) -> SecretKey {
-    let mut k = blake3::derive_key("duobug invite door 1", w);
-    for _ in 0..1 << 18 {
-        k = *blake3::hash(&k).as_bytes();
-    }
-    SecretKey::from_bytes(&k)
+    SecretKey::from_bytes(&slow("duobug invite door 1", w))
 }
 
 async fn open() -> Option<(Word, Endpoint)> {
-    let raw = SecretKey::generate().to_bytes();
-    let w: Word = std::array::from_fn(|i| letters[raw[i] as usize % 32]);
+    let w = pick(&SecretKey::generate().to_bytes());
     let key = tokio::task::spawn_blocking(move || cut(&w)).await.ok()?;
     let ep = Endpoint::builder(presets::N0).secret_key(key).alpns(vec![door.to_vec()]).bind().await.ok()?;
     timeout(Duration::from_secs(12), ep.online()).await.ok()?;

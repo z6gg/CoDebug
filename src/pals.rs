@@ -9,14 +9,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use data_encoding::BASE64URL_NOPAD;
+use iroh::address_lookup::{N0_DNS_PKARR_RELAY_PROD, PkarrPublisher, PkarrRelayClient};
 use iroh::endpoint::{Connection, presets};
+use iroh::endpoint_info::{EndpointData, EndpointInfo};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
-use crate::net::{self, Code, Opts, tidy};
+use crate::net::{self, Code, Opts, Word, tidy};
 use crate::proc::Wake;
 
 const alpn: &[u8] = b"codebug/friend/1";
@@ -85,6 +87,8 @@ pub struct List {
     pub calls: Vec<Call>,
     /// who got an invite from us, and what became of it
     pub sent: HashMap<String, Sent>,
+    /// the friend codes of us and of people who are not friends yet
+    pub codes: HashMap<String, String>,
     /// short words for the user, taken away once shown
     pub news: Vec<String>,
 }
@@ -155,15 +159,63 @@ struct Ans {
     busy: bool,
 }
 
-/// The code people give each other to become friends. It is no secret, a friend still has to say yes.
-pub fn code(id: &str) -> String {
+/// The code people give each other to become friends. It is no secret, a friend still has to say
+/// yes. The short one is made from the key, so it never changes and nobody else can claim it.
+#[derive(Debug, PartialEq)]
+pub enum Tag {
+    Short(Word),
+    /// the whole key, the only kind there was before 2.2
+    Long(String),
+}
+
+pub fn long(id: &str) -> String {
     format!("cdf-{id}")
 }
 
-pub fn parse(s: &str) -> Option<String> {
+pub fn parse(s: &str) -> Option<Tag> {
+    if let Some(w) = net::plain(s).strip_prefix("PAL").and_then(net::typed) {
+        return Some(Tag::Short(w));
+    }
     let s = net::bare(s);
     let id = s.strip_prefix("cdf-")?;
-    key(id).map(|_| id.to_owned())
+    key(id).map(|_| Tag::Long(id.to_owned()))
+}
+
+fn tag(id: &str) -> Word {
+    net::pick(&net::slow("duobug friend code 1", id.as_bytes()))
+}
+
+fn spell(w: &Word) -> String {
+    let s = String::from_utf8_lossy(w);
+    format!("PAL-{}-{}-{}", &s[..3], &s[3..6], &s[6..])
+}
+
+/// The key of the sign that stands where the short code leads.
+fn sign(w: &Word) -> SecretKey {
+    SecretKey::from_bytes(&net::slow("duobug friend sign 1", w))
+}
+
+/// Puts up the sign with our own key on it. It stays readable for a while after we are gone.
+fn post(ep: &Endpoint, sign: SecretKey, me: &str) -> Option<PkarrPublisher> {
+    let b = PkarrPublisher::n0_dns().dns_resolver(ep.dns_resolver().ok()?.clone());
+    let p = b.republish_interval(Duration::from_secs(1800)).build(sign, ep.tls_config().clone());
+    p.update_endpoint_data(&EndpointData::new(vec![]).with_user_data(me.parse().ok()?));
+    Some(p)
+}
+
+/// Whose short code this is.
+async fn find(ep: &Endpoint, w: Word) -> Option<String> {
+    let at = tokio::task::spawn_blocking(move || sign(&w).public()).await.ok()?;
+    let web = PkarrRelayClient::new(
+        N0_DNS_PKARR_RELAY_PROD.parse().ok()?,
+        ep.tls_config().clone(),
+        ep.dns_resolver().ok()?.clone(),
+    );
+    let got = timeout(Duration::from_secs(15), web.resolve(at)).await.ok()?.ok()?;
+    let id = EndpointInfo::from_pkarr_signed_packet(&got).ok()?.user_data()?.to_string();
+    // whoever knows the code could put up a sign, but only the real key leads back to the code
+    let good = tokio::task::spawn_blocking(move || (key(&id).is_some() && tag(&id) == w).then_some(id));
+    good.await.ok()?
 }
 
 fn key(id: &str) -> Option<EndpointId> {
@@ -200,6 +252,7 @@ impl Pals {
             todo: HashMap::new(),
             deaf: HashSet::new(),
             open: HashMap::new(),
+            post: None,
             tx: etx,
         };
         rt.spawn(desk.run(rx, erx));
@@ -237,6 +290,17 @@ enum Ev {
         req: Req,
         ans: Option<Ans>,
     },
+    /// someone's short code, and for our own the key of the sign
+    Tag {
+        id: String,
+        code: String,
+        sign: Option<SecretKey>,
+    },
+    /// what a short code led to
+    Found {
+        code: String,
+        id: Option<String>,
+    },
 }
 
 struct Desk {
@@ -255,6 +319,8 @@ struct Desk {
     deaf: HashSet<String>,
     /// invites that were not answered yet: the code and who got it
     open: HashMap<String, String>,
+    /// our sign stands as long as this is kept
+    post: Option<PkarrPublisher>,
     tx: UnboundedSender<Ev>,
 }
 
@@ -322,6 +388,10 @@ impl Desk {
         self.ep = bind(secret, self.o).await;
         let Some(ep) = self.ep.clone() else { return };
         let me = word(ep.id());
+        self.label(&me);
+        for c in &self.asked {
+            self.label(&c.id);
+        }
         let mut tick = tokio::time::interval(Duration::from_secs(60));
         let mut n = 0u32;
         loop {
@@ -419,6 +489,18 @@ impl Desk {
         self.ep.as_ref().map_or(String::new(), |e| word(e.id()))
     }
 
+    /// Works out someone's short code, for the user to see.
+    fn label(&self, id: &str) {
+        if self.up(|l| l.codes.contains_key(id)) {
+            return;
+        }
+        let (tx, id, me) = (self.tx.clone(), id.to_owned(), id == self.mine());
+        tokio::task::spawn_blocking(move || {
+            let w = tag(&id);
+            let _ = tx.send(Ev::Tag { id, code: spell(&w), sign: me.then(|| sign(&w)) });
+        });
+    }
+
     /// Calls everyone we have no line to.
     fn look(&mut self) {
         let mut all: Vec<Card> =
@@ -491,8 +573,16 @@ impl Desk {
                 }
             }
             Do::Add(s) => match parse(&s) {
-                Some(id) => self.act(Do::Meet(Card { id, addrs: vec![] })),
-                None => self.news("That is not a friend code. It starts with cdf-".into()),
+                Some(Tag::Long(id)) => self.act(Do::Meet(Card { id, addrs: vec![] })),
+                Some(Tag::Short(w)) => {
+                    let (Some(ep), tx, code) = (self.ep.clone(), self.tx.clone(), spell(&w)) else { return };
+                    self.news(format!("Looking for {code}"));
+                    tokio::spawn(async move {
+                        let id = find(&ep, w).await;
+                        let _ = tx.send(Ev::Found { code, id });
+                    });
+                }
+                None => self.news("That is not a friend code. It looks like PAL-K7Q-2MX-4TB".into()),
             },
             Do::Meet(c) => {
                 if c.id == self.mine() {
@@ -508,6 +598,7 @@ impl Desk {
                     self.asked.push(c.clone());
                 }
                 self.deaf.remove(&c.id);
+                self.label(&c.id);
                 self.send(&c.id, Req::Ask);
             }
             Do::Yes(id) => {
@@ -616,6 +707,16 @@ impl Desk {
                 }
             }
             Ev::Told { id, req, ans } => self.told(&id, req, ans),
+            Ev::Tag { id, code, sign } => {
+                if let (Some(ep), Some(s)) = (&self.ep, sign) {
+                    self.post = post(ep, s, &id);
+                }
+                self.up(|l| l.codes.insert(id, code));
+            }
+            Ev::Found { id: Some(id), .. } => self.act(Do::Meet(Card { id, addrs: vec![] })),
+            Ev::Found { code, .. } => {
+                self.news(format!("Found nobody with the code {code}. Check the letters and your internet"));
+            }
             Ev::Said { id, note, back } => {
                 let ok = self.said(&id, note);
                 // a stranger learns nothing about us
@@ -682,6 +783,7 @@ impl Desk {
                 if self.deaf.contains(id) {
                     return true;
                 }
+                self.label(id);
                 return self.up(|l| {
                     if let Some(w) = l.wishes.iter_mut().find(|w| w.card.id == id) {
                         w.name = name;
@@ -731,5 +833,25 @@ impl Desk {
             _ => {}
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn friend_codes() {
+        let id = word(SecretKey::from_bytes(&[7; 32]).public());
+        let w = tag(&id);
+        let s = spell(&w);
+        assert_eq!((s.len(), tag(&id)), (15, w), "{s}");
+        for t in [s.clone(), s.to_lowercase().replace('-', " "), format!("\"{}\"\n", s.replace('-', ""))] {
+            assert_eq!(parse(&t), Some(Tag::Short(w)), "{t}");
+            assert_eq!(net::read(&t), Some(Code::Friend), "{t}");
+        }
+        assert_eq!(parse(&long(&id)), Some(Tag::Long(id)));
+        assert!(["PAL-K7Q-2MX-4T", "DUOBUG-J38WQ-EHH2", "K7Q-2MX-4TB", "cdf-abc"].iter().all(|s| parse(s).is_none()));
+        assert_ne!(sign(&w).public(), sign(b"K7Q2MX4TB").public());
     }
 }

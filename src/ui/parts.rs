@@ -34,6 +34,30 @@ pub fn menu(ui: &Ui, button: &Response, add: impl FnOnce(&mut Ui)) {
     }
 }
 
+/// A menu for the right mouse button.
+pub fn context(on: &Response, add: impl FnOnce(&mut Ui)) {
+    if let Some(r) = Popup::context_menu(on).show(add) {
+        remember(&on.ctx, on.id.with("context"), r.response.layer_id);
+    }
+}
+
+/// One thing to do in such a menu.
+pub fn entry(ui: &mut Ui, p: &Pal, icon: &str, name: &str, ink: Color32) -> bool {
+    let (r, res) = ui.allocate_exact_size(vec2(216.0, 32.0), Sense::click());
+    res.widget_info(|| WidgetInfo::labeled(Role::MenuItem, true, name));
+    let hot = flow(ui, res.id, res.hovered() || res.has_focus(), 0.14);
+    ui.painter().rect_filled(r, 8, p.raised.gamma_multiply(hot));
+    ui.painter().text(pos2(r.left() + 11.0, r.center().y), Align2::LEFT_CENTER, icon, reg(16.0), mix(p.muted, ink, hot));
+    ui.painter().text(pos2(r.left() + 38.0, r.center().y), Align2::LEFT_CENTER, name, reg(13.5), ink);
+    res.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+/// A thin line between two groups of a menu.
+pub fn rule(ui: &mut Ui, p: &Pal) {
+    let (r, _) = ui.allocate_exact_size(vec2(216.0, 9.0), Sense::hover());
+    ui.painter().rect_filled(Rect::from_center_size(r.center(), vec2(r.width() - 12.0, 1.0)), 0, p.line);
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Look {
     Main,
@@ -257,6 +281,19 @@ pub fn shimmer(ui: &mut Ui, p: &Pal, s: &str, font: FontId, wide: f32) -> Respon
     ui.add(Label::new(job))
 }
 
+/// A line that goes from one colour to the other. It is one piece, see-through parts that touch
+/// show a bright spot at every joint.
+pub fn blend(paint: &Painter, a: Pos2, b: Pos2, from: Color32, to: Color32) {
+    let side = if a.x == b.x { vec2(1.0, 0.0) } else { vec2(0.0, 1.0) };
+    let mut m = egui::Mesh::default();
+    for (at, c) in [(a - side, from), (a + side, from), (b - side, to), (b + side, to)] {
+        m.colored_vertex(at.round(), c);
+    }
+    m.add_triangle(0, 1, 2);
+    m.add_triangle(1, 2, 3);
+    paint.add(Shape::mesh(m));
+}
+
 /// Text on one line, cut with dots where it runs out of room.
 pub fn cut(paint: &Painter, at: Pos2, wide: f32, s: &str, font: FontId, color: Color32) -> Rect {
     let mut job = LayoutJob::simple_singleline(text::one(s), font, color);
@@ -359,15 +396,15 @@ pub fn pick_in(ui: &mut Ui, p: &Pal, wide: f32, pic: Option<(&str, Color32)>, na
 }
 
 /// A row of the sidebar.
-pub fn nav(ui: &mut Ui, p: &Pal, icon: &str, name: &str, note: &str, on: bool, dot: bool) -> bool {
+pub fn nav(ui: &mut Ui, p: &Pal, icon: &str, name: &str, note: &str, on: bool, dot: bool) -> Response {
     let under = ui.painter().add(Shape::Noop);
-    let (r, sel, hit) = nav_row(ui, p, icon, name, note, on, dot);
-    ui.painter().set(under, egui::epaint::RectShape::filled(r, 9, p.raised.gamma_multiply(sel)));
-    hit
+    let (sel, res) = nav_row(ui, p, icon, name, note, on, dot);
+    ui.painter().set(under, egui::epaint::RectShape::filled(res.rect, 9, p.raised.gamma_multiply(sel)));
+    res
 }
 
 /// The same without the mark of the open page, for rows that share one which glides between them.
-pub fn nav_row(ui: &mut Ui, p: &Pal, icon: &str, name: &str, note: &str, on: bool, dot: bool) -> (Rect, f32, bool) {
+pub fn nav_row(ui: &mut Ui, p: &Pal, icon: &str, name: &str, note: &str, on: bool, dot: bool) -> (f32, Response) {
     let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
     res.widget_info(|| WidgetInfo::selected(Role::Tab, true, on, name));
     let sel = flow(ui, res.id.with("on"), on, 0.2);
@@ -389,7 +426,7 @@ pub fn nav_row(ui: &mut Ui, p: &Pal, icon: &str, name: &str, note: &str, on: boo
         end = paint.text(pos2(end, y), Align2::RIGHT_CENTER, note, reg(12.0), p.faint).left() - 8.0;
     }
     cut(paint, pos2(x, y), end - x, name, reg(13.5), ink);
-    (r, sel, res.on_hover_cursor(CursorIcon::PointingHand).clicked())
+    (sel, res.on_hover_cursor(CursorIcon::PointingHand))
 }
 
 /// Everything readable sits in one centred column.
@@ -434,10 +471,10 @@ pub fn composer<R>(ui: &mut Ui, p: &Pal, id: egui::Id, rest: f32, add: impl FnOn
     })
 }
 
-/// One thing in the timeline. `t` runs from 0 to 1 while it rises into place.
-pub fn item(ui: &mut Ui, p: &Pal, n: usize, i: &Item, t: f32, still: bool) {
+/// One thing in the timeline. `t` is how much of it can be seen, `low` how far below its place it is.
+pub fn item(ui: &mut Ui, p: &Pal, n: usize, i: &Item, t: f32, low: f32, still: bool) {
     ui.push_id(n, |ui| {
-        moved(ui, below(12.0 * (1.0 - t)), |ui| {
+        moved(ui, below(low), |ui| {
             ui.multiply_opacity(t);
             match i.sort {
                 Sort::Note => {
@@ -563,24 +600,38 @@ fn agent(ui: &mut Ui, p: &Pal, i: &Item) {
 /// People get a pill: ours on the right, the friend's on the left.
 fn human(ui: &mut Ui, p: &Pal, i: &Item) {
     let all = ui.available_width();
-    let w = text::width(ui, &i.text, all * 0.8 - 34.0);
+    let name = ui.painter().layout_no_wrap(i.name.clone(), med(12.5), p.friend).size().x.ceil();
+    // words for an agent carry its tile and only an outline, words for a person are filled
+    let tile = if i.to.is_some() { 30.0 } else { 0.0 };
+    let max = all * 0.8 - 32.0 - tile;
+    let w = text::width(ui, p, &i.text, max).max(if i.mine { 0.0 } else { name.min(max) });
+    let mut f = Frame::new().corner_radius(18).inner_margin(egui::Margin::symmetric(16, 10));
+    let look = i.to.as_ref().map(|(ours, _)| if *ours { (p.you_dim, p.you) } else { (p.friend_dim, p.friend) });
+    f = match look {
+        Some((_, ink)) => f.stroke(Stroke::new(1.0, mix(p.line, ink, 0.5))),
+        None => f.fill(if i.mine { p.raised } else { p.friend_dim }),
+    };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        ui.add_space(if i.mine { (all - w - 34.0).max(0.0) } else { 0.0 });
-        let res = Frame::new()
-            .fill(if i.mine { p.raised } else { p.friend_dim })
-            .corner_radius(18)
-            .inner_margin(egui::Margin::symmetric(16, 10))
-            .show(ui, |ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(w + 2.0);
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    if !i.mine {
-                        ui.label(RichText::new(&i.name).font(med(12.5)).color(p.friend));
-                    }
-                    text::body(ui, p, &i.text);
-                });
+        ui.add_space(if i.mine { (all - w - tile - 32.0).max(0.0) } else { 0.0 });
+        let res = f.show(ui, |ui| {
+            if let Some((dim, ink)) = look {
+                let (r, res) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+                ui.painter().rect_filled(r, 6, dim);
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, ic::CODE_SIMPLE, reg(13.0), ink);
+                let who = i.to.as_ref().map_or("", |t| &t.1);
+                res.on_hover_text(format!("To {}", if who.is_empty() { "the agent" } else { who }));
+                ui.add_space(10.0);
+            }
+            ui.vertical(|ui| {
+                ui.set_width(w);
+                ui.spacing_mut().item_spacing.y = 1.0;
+                if !i.mine {
+                    ui.label(RichText::new(&i.name).font(med(12.5)).color(p.friend));
+                }
+                text::body(ui, p, &i.text);
             });
+        });
         copy(ui, p, i, res.response.rect);
     });
 }

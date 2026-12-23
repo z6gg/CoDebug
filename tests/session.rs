@@ -170,7 +170,7 @@ async fn remote(kind: Kind, lead: Access, guest: Access) {
     let twice = |s: &State| (s.items.iter().filter(|i| i.sort == Sort::Agent).count() == 2).then_some(());
     tokio::join!(until(&ann, "second round", twice), until(&bob, "second round there", twice));
     let said = until(&ann, "his words", |s| s.items.iter().find(|i| i.sort == Sort::Human).cloned()).await;
-    assert!(!said.mine && said.text == "echo hi once more");
+    assert!(!said.mine && said.text == "echo hi once more" && said.to.is_some_and(|t| t.0));
 
     bob.act(Do::Pause(true));
     until(&ann, "hold", |s| s.held.then_some(())).await;

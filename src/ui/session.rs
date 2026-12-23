@@ -4,7 +4,8 @@ use eframe::egui::{
 use egui_phosphor::regular as ic;
 
 use super::glow::ring;
-use super::motion::{grow, land, swap};
+use super::intro::soft;
+use super::motion::{grow, hop, land, swap};
 use super::parts::{self, Look, btn, column, composer, icon_btn, nav, round, say, seg, shimmer};
 use super::theme::{Pal, bold, med, mono, reg};
 use super::{App, Tab, text, wire};
@@ -47,7 +48,7 @@ impl App {
                             ui.set_width(ui.available_width());
                             let spots = wire::card(ui, p, &shared.lock().unwrap(), &self.pulses, self.cfg.still);
                             self.meet(ui, p, &spots, now);
-                            if live && self.hosting && nav(ui, p, ic::USER_PLUS, "Invite someone", "", false, false) {
+                            if live && self.hosting && nav(ui, p, ic::USER_PLUS, "Invite someone", "", false, false).clicked() {
                                 self.asking = true;
                             }
                             ui.add_space(4.0);
@@ -70,7 +71,7 @@ impl App {
                                 say(ui, word, reg(12.5), p.faint);
                                 return;
                             }
-                            if nav(ui, p, ic::GIT_DIFF, &s, "", false, false) {
+                            if nav(ui, p, ic::GIT_DIFF, &s, "", false, false).clicked() {
                                 (self.tab, self.tab_at) = (Tab::Changes, now);
                             }
                             if role == Role::Guest {
@@ -123,8 +124,9 @@ impl App {
                 .frame(Frame::new().inner_margin(egui::Margin { left: 24, right: 24, top: 16, bottom: 0 }))
                 .show(ui, |ui| column(ui, wide, |ui| self.guest_bar(ui, p, &agent, &friend, mood)));
         }
+        let mut chat = std::mem::take(&mut self.chat);
         egui::CentralPanel::no_frame().show(ui, |ui| {
-            ScrollArea::vertical().auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
+            chat.show(ui, p.still, |ui, view| {
                 Frame::new().inner_margin(egui::Margin { left: 24, right: 24, top: 24, bottom: 12 }).show(ui, |ui| {
                     column(ui, wide, |ui| {
                         ui.spacing_mut().item_spacing.y = 12.0;
@@ -134,30 +136,41 @@ impl App {
                         }
                         let mut moving = false;
                         for (n, i) in st.items.iter().enumerate() {
-                            let age = (now - self.born.get(n).copied().unwrap_or(0.0)) as f32;
-                            if self.cfg.still || age > 0.7 {
-                                parts::item(ui, p, n, i, 1.0, self.cfg.still);
-                            } else {
-                                moving = true;
-                                let id = egui::Id::unique(("item", n));
-                                grow(ui, id, false, |ui| parts::item(ui, p, n, i, land(age / 0.45).min(1.0), false));
+                            let born = self.born.get(n).copied().unwrap_or(0.0);
+                            let age = (now - born) as f32;
+                            if p.still || age > 0.5 {
+                                parts::item(ui, p, n, i, 1.0, 0.0, p.still);
+                                continue;
                             }
+                            // each has its full height from the start, or everything above it would
+                            // move twice. What could be read while it was written stays where it is
+                            moving = true;
+                            let read = i.sort == Sort::Agent && born - self.wrote < 0.3;
+                            let from = if read { 0.75 } else { 0.0 };
+                            let low = if read || view.min.y > 0.0 { 0.0 } else { 12.0 * (1.0 - land(age / 0.45)) };
+                            parts::item(ui, p, n, i, from + (1.0 - from) * soft(age / 0.35), low, false);
                         }
                         if !st.draft.trim().is_empty() {
+                            self.wrote = now;
                             let name = format!("{agent} is writing");
                             let i = Item::new(true, Sort::Agent, &name, &st.draft);
-                            parts::item(ui, p, usize::MAX, &i, 0.75, self.cfg.still);
+                            parts::item(ui, p, usize::MAX, &i, 0.75, 0.0, p.still);
                         }
                         let busy = live && busy && st.draft.trim().is_empty();
                         let word = match &theirs.0 {
                             Some(who) if role == Role::Lead => format!("Waiting for {who}'s answer"),
                             _ => format!("{agent} is working"),
                         };
-                        grow(ui, egui::Id::unique("busy"), p.still, |ui| {
-                            if busy {
-                                shimmer(ui, p, &word, med(13.5), wide);
+                        // its line is always kept free
+                        if live {
+                            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+                            let k = hop(ui.ctx(), egui::Id::unique("busy"), busy as u8 as f32, 0.25, p.still);
+                            if k > 0.0 {
+                                let mut c = ui.new_child(egui::UiBuilder::new().max_rect(r));
+                                c.multiply_opacity(k.min(1.0));
+                                shimmer(&mut c, p, &word, med(13.5), wide);
                             }
-                        });
+                        }
                         if moving {
                             ui.ctx().request_repaint();
                         }
@@ -165,6 +178,7 @@ impl App {
                 });
             });
         });
+        self.chat = chat;
     }
 
     fn approval(&mut self, ui: &mut Ui, p: &Pal, a: &Ask, agent: &str, friend: &str, role: Role) {
