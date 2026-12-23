@@ -4,7 +4,7 @@ use eframe::egui::{self, Align, Frame, Layout, RichText, ScrollArea, Stroke, Tex
 use egui_phosphor::regular as ic;
 
 use super::motion::{arrive, grow};
-use super::parts::{Look, btn, btn_on, chip, column, composer, cut, edit, menu, pick, say};
+use super::parts::{Look, btn, btn_on, chip, column, composer, cut, edit, fits, menu, pick, say};
 use super::setup::{self, Card};
 use super::theme::{Pal, bold, med, reg};
 use super::{App, mode};
@@ -159,7 +159,8 @@ impl App {
     }
 
     pub fn talk_menu(&mut self, ui: &mut Ui, p: &Pal) {
-        let c = chip(ui, p, ic::CHAT_CIRCLE_DOTS, talks[self.cfg.talk as usize].1, true);
+        let name = talks[self.cfg.talk as usize].1;
+        let c = chip(ui, p, ic::CHAT_CIRCLE_DOTS, if fits(ui, name, 140.0) { name } else { "" }, true).on_hover_text(name);
         menu(ui, &c, |ui| {
             for (t, name, hint) in talks {
                 if pick(ui, p, 400.0, name, hint, t == self.cfg.talk) {

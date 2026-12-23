@@ -332,6 +332,11 @@ pub fn round(ui: &mut Ui, p: &Pal, icon: &str, name: &str, on: bool) -> Response
     res.on_hover_text(name)
 }
 
+/// Whether a chip has room for its name, with `rest` left for what follows. Without room it shows only the icon.
+pub fn fits(ui: &Ui, name: &str, rest: f32) -> bool {
+    ui.painter().layout_no_wrap(name.to_owned(), reg(13.0), Color32::PLACEHOLDER).size().x + 60.0 + rest < ui.available_width()
+}
+
 /// A setting that sits quietly in a composer and opens a menu.
 pub fn chip(ui: &mut Ui, p: &Pal, icon: &str, label: &str, menu: bool) -> Response {
     chip_in(ui, p, icon, label, menu, None)
@@ -351,7 +356,7 @@ pub fn chip_in(ui: &mut Ui, p: &Pal, icon: &str, label: &str, menu: bool, lit: O
             ui.painter().layout_job(job)
         }
     };
-    let w = g.size().x + 36.0 + if menu { 16.0 } else { 0.0 };
+    let w = g.size().x + if label.is_empty() { 30.0 } else { 36.0 } + if menu { 16.0 } else { 0.0 };
     let (r, res) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
     res.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
     let open = if menu { dropped(ui, &res) } else { 0.0 };

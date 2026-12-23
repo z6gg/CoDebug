@@ -4,7 +4,7 @@ use eframe::egui::{ScrollArea, Ui};
 use egui_phosphor::regular as ic;
 
 use super::App;
-use super::parts::{chip, menu, pick, rule, say, seg};
+use super::parts::{chip, fits, menu, pick, rule, say, seg};
 use super::theme::{Pal, reg};
 use crate::agent::{Kind, Model, Status, Tune};
 use crate::core::Do;
@@ -57,9 +57,7 @@ impl App {
         if !was.effort.is_empty() {
             name += &format!(", {}", word(&was.effort).to_lowercase());
         }
-        let wide = |s: &str| ui.painter().layout_no_wrap(s.to_owned(), reg(13.0), p.text).size().x + 60.0 + rest;
-        if wide(&name) > ui.available_width() {
-            // only the icon is left when there is no room for the name
+        if !fits(ui, &name, rest) {
             name.clear();
         }
         let c = chip(ui, p, ic::GAUGE, &name, true).on_hover_text("Model and effort");
