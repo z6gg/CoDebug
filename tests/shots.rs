@@ -574,11 +574,11 @@ fn travel() {
         for steps in [4, 10, 40] {
             snap(&mut h, steps);
         }
-        // the waves are there, under the sidebar too
+        // the waves are on the page, and nowhere around it
         let pic = h.render().expect("render");
-        for x in [120, 700, 1190] {
-            let c = pic.get_pixel(x, 720);
-            assert!(c[0].abs_diff(c[1]).max(c[1].abs_diff(c[2])) > 10, "no waves at {x}: {c:?}");
+        for (x, y, on) in [(700, 720, true), (1190, 720, true), (120, 720, false), (1216, 720, false), (700, 796, false)] {
+            let c = pic.get_pixel(x, y);
+            assert_eq!(c[0].abs_diff(c[1]).max(c[1].abs_diff(c[2])) > 10, on, "waves at {x} {y}: {c:?}");
         }
         state(h.state(), live);
         for steps in [4, 12, 60] {

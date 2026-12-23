@@ -417,7 +417,7 @@ impl App {
         self.asked_dir = Some(rx);
     }
 
-    /// How high the light at the bottom of the window stands, and how strong it is. It is only there
+    /// How high the light at the bottom of the page stands, and how strong it is. It is only there
     /// while something is going on, never at rest.
     fn swell(&self, act: u8, now: f64) -> (f32, f32) {
         let mood = {
@@ -430,7 +430,7 @@ impl App {
         let k = [0.7, 1.0, 1.4][self.may() as usize];
         match (self.tab, act) {
             _ if !self.cfg.waves => (0.0, 0.0),
-            (Tab::Session, 1) => (0.56, 1.0),
+            (Tab::Session, 1) => (0.5, 1.0),
             // a last swell when both are in, then it makes room for the words
             (Tab::Session, 2) if now - self.met_at < 1.1 => (0.72, 1.2),
             (Tab::Session, 2) if self.done_at.is_some_and(|t| now - t < 2.6) => (0.42, 0.9),
@@ -835,7 +835,6 @@ impl eframe::App for App {
         let open = open * soft(span(entered, 0.05, 0.6)) * (1.0 - leave);
         let all = ui.max_rect();
         ui.painter().rect_filled(all, 0, p.shell);
-        // the page lies under the waves, so they can run across the whole window
         let left = shell::side * open + 8.0 * (1.0 - open);
         let page = Rect::from_min_max(all.min + vec2(left, shell::tall), all.max - vec2(8.0, 8.0));
         ui.painter().rect(page, 12, p.bg, Stroke::new(1.0, p.line), StrokeKind::Inside);
@@ -852,7 +851,7 @@ impl eframe::App for App {
             if !still {
                 self.tide.drift(ctx.input(|i| i.unstable_dt).min(0.05) * p.by([-0.4, 0.0, 1.0]));
             }
-            self.tide.draw(ui.painter(), all, 0.0, &p);
+            self.tide.draw(ui.painter(), page.shrink(1.0), 11.0, &p);
         }
         let bare = |p: Panel| p.resizable(false).show_separator_line(false).frame(Frame::NONE);
         bare(Panel::top("title").exact_size(shell::tall)).show(ui, |ui| self.title_bar(ui, &p, open.clamp(0.0, 1.0)));
