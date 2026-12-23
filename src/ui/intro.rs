@@ -392,6 +392,9 @@ impl App {
 
     /// The last act, on top of the running app: the light fades and the logo goes to its place.
     pub fn curtain(&mut self, ctx: &egui::Context, p: &Pal) {
+        if self.intro.is_none() {
+            return;
+        }
         let k = self.entered();
         if self.home() {
             // the title bar draws the logo from this frame on

@@ -55,7 +55,8 @@ fn until(a: &mut Win, b: &mut Win, what: &str, done: impl Fn(&Win, &Win) -> bool
     panic!("no {what}\n{}\n{}", s(a), s(b));
 }
 
-/// A folder with the pretend agent under the names of the real ones, first in the PATH.
+/// A folder with the pretend agent under the names of the real ones, first in the PATH. All tests
+/// share it, so none of them deletes it.
 fn agents() -> std::path::PathBuf {
     static made: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     made.get_or_init(make).clone()
@@ -159,7 +160,6 @@ fn a_whole_session_with_the_mouse() {
     until(&mut a, &mut b, "end", |a, b| [a, b].iter().all(|h| look(h, |s| s.phase == Phase::Ended)));
     click(&mut b, "New session");
     until(&mut a, &mut b, "reset", |_, b| look(b, |s| s.phase == Phase::Idle));
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -219,5 +219,4 @@ fn a_friend_calls() {
     b.state().pals.list.lock().unwrap().calls.clear();
     assert_eq!(b.state().tab, Tab::Session);
     until(&mut a, &mut b, "solution", |a, b| [a, b].iter().all(|h| look(h, |s| s.mood == Mood::Solved)));
-    let _ = std::fs::remove_dir_all(dir);
 }

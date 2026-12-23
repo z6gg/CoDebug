@@ -16,7 +16,7 @@ use crate::agent::Access;
 use crate::core::{Phase, Role};
 
 /// How long the light takes to run across the window.
-const long: f32 = 1.1;
+const long: f32 = 1.3;
 
 pub struct Mode {
     was: Option<([Access; 3], usize)>,
