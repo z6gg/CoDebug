@@ -3,6 +3,7 @@ mod chat;
 mod code;
 mod far;
 mod files;
+mod fresh;
 mod friends;
 mod gifts;
 mod glow;
@@ -41,6 +42,7 @@ use crate::pals::{self, Pals};
 use crate::proc::{self, Job, Wake};
 use crate::snap::{Change, Snap};
 use crate::store::{self, Cfg, Log};
+use crate::update;
 pub use intro::Intro;
 use intro::{glide, soft, span};
 use logo::{Duo, Logo};
@@ -180,6 +182,15 @@ pub struct App {
     asked_dir: Option<mpsc::Receiver<Option<PathBuf>>>,
     giving: Option<mpsc::Receiver<Option<Vec<PathBuf>>>>,
     toast: Option<(String, f64)>,
+    /// a new version, and the box about it
+    pub fresh: update::Now,
+    pub fresh_open: bool,
+    next_look: f64,
+    /// opens again after it closed, as the new version
+    restart: bool,
+    /// the box with what changed, for those who had the app before
+    pub news: bool,
+    old_hand: bool,
     leaving: bool,
     styled: Option<f32>,
     saved: String,
@@ -272,6 +283,12 @@ impl App {
             asked_dir: None,
             giving: None,
             toast: None,
+            fresh: Default::default(),
+            fresh_open: false,
+            next_look: 0.0,
+            restart: false,
+            news: false,
+            old_hand: cfg.ready,
             leaving: false,
             styled: None,
             saved: serde_json::to_string(&cfg).unwrap_or_default(),
@@ -279,6 +296,8 @@ impl App {
             probe,
         };
         if probe {
+            update::exe();
+            update::sweep();
             app.check_agents();
             app.check_net();
         }
@@ -657,6 +676,7 @@ impl App {
             self.dropped(drop, now);
         }
         self.chosen(now);
+        self.look_out(ctx, now);
         // the first look at a folder is the state "Changes" compares with
         if self.probe
             && self.local()
@@ -899,10 +919,12 @@ impl App {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
             if lost || stay || !(save || drop_) && m.should_close() {
-                self.leaving = false;
+                (self.leaving, self.restart) = (false, false);
             }
         }
         self.past_box(ctx, p, frame, now);
+        self.news_box(ctx, p);
+        self.fresh_box(ctx, p);
         if let Some((s, at)) = &self.toast {
             let age = (now - at) as f32;
             // long enough to read it
@@ -1049,5 +1071,8 @@ impl eframe::App for App {
         // long enough to say goodbye to the friend and stop the agent
         let gone = self.ended.map_or(Duration::ZERO, |t| t.elapsed());
         std::thread::sleep(Duration::from_millis(500).saturating_sub(gone));
+        if self.restart {
+            let _ = std::process::Command::new(update::exe()).spawn();
+        }
     }
 }

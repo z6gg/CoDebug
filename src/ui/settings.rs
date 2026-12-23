@@ -8,6 +8,7 @@ use super::theme::{Pal, bold, med, reg};
 use crate::agent::{Status, kinds};
 use crate::core::Do;
 use crate::proc;
+use crate::update::{self, Step};
 
 fn row(ui: &mut Ui, p: &Pal, name: &str, hint: &str, add: impl FnOnce(&mut Ui)) {
     arrive(ui, |ui| {
@@ -109,6 +110,29 @@ impl App {
             });
         }
         flip(ui, p, "Keep past sessions", "Saves them on this PC, so you can read them again", &mut self.cfg.keep);
+
+        head(ui, p, "Version");
+        let step = self.fresh.lock().unwrap().clone();
+        let word = match &step {
+            Step::Looking => "Looking for a new version".to_owned(),
+            Step::Same => "This is the newest version".into(),
+            Step::Found(n) => format!("Version {} is there", n.ver),
+            Step::Failed(why, _) => why.clone(),
+            _ => self.fresh_word().unwrap_or_else(|| "The list of changes is behind the button".into()),
+        };
+        row(ui, p, &format!("Duobug {}", update::ours), &word, |ui| {
+            if self.fresh_word().is_some() {
+                if btn(ui, p, Look::Main, ic::ARROW_CIRCLE_UP, "Update").clicked() {
+                    self.fresh_open = true;
+                }
+            } else if btn(ui, p, Look::Plain, ic::ARROW_CLOCKWISE, "Check now").clicked() && step != Step::Looking {
+                self.check_update(true);
+            }
+            if btn(ui, p, Look::Plain, ic::SPARKLE, "What's new").clicked() {
+                self.news = true;
+            }
+        });
+        flip(ui, p, "Look for updates", "Asks GitHub every few hours. Nothing is installed without your yes", &mut self.cfg.updates);
 
         head(ui, p, "Look");
         row(ui, p, "Theme", "", |ui| {

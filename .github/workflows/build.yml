@@ -25,7 +25,7 @@ jobs:
       - run: cargo clippy --locked --all-targets
       - run: cargo test --locked --no-fail-fast
       - name: test through the public relay
-        run: cargo test --locked --test session -- --ignored
+        run: cargo test --locked --lib --test session -- --ignored
       - run: cargo build --release --locked --bin duobug --example duo
       - uses: actions/upload-artifact@v4
         with:
@@ -65,7 +65,7 @@ jobs:
           path: shots
           if-no-files-found: ignore
       - name: test through the public relay
-        run: cargo test --locked --test session -- --ignored
+        run: cargo test --locked --lib --test session -- --ignored
       - run: cargo build --release --locked --bin duobug
       - name: pack
         run: |
@@ -114,7 +114,10 @@ jobs:
       - name: release
         run: |
           mv /tmp/built/duobug/duobug.exe /tmp/built/Duobug.exe
-          gh release create "$GITHUB_REF_NAME" /tmp/built/Duobug.exe /tmp/built/tarball/*.tar.gz --title "Duobug ${GITHUB_REF_NAME#v}" --notes "**Windows:** download Duobug.exe and open it. **Linux:** see [the README](https://github.com/$GITHUB_REPOSITORY#linux). The app sets up your agent for you."
+          # the entry of this version, and below the line how to get it
+          awk -v v="${GITHUB_REF_NAME#v}" '/^## /{on=($2==v);next} on' CHANGELOG.md > /tmp/notes.md
+          printf '\n---\n**Windows:** download Duobug.exe and open it. **Linux:** see [the README](https://github.com/%s#linux). The app sets up your agent for you.\n' "$GITHUB_REPOSITORY" >> /tmp/notes.md
+          gh release create "$GITHUB_REF_NAME" /tmp/built/Duobug.exe /tmp/built/tarball/*.tar.gz --title "Duobug ${GITHUB_REF_NAME#v}" --notes-file /tmp/notes.md
       - name: point the AUR recipe at this release
         run: |
           bash .github/aur.sh "${GITHUB_REF_NAME#v}" /tmp/built/tarball/*.tar.gz

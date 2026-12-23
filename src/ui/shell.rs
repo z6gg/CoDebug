@@ -138,6 +138,7 @@ impl App {
             right.add_space(10.0);
         }
         self.link_word(&mut right, p);
+        self.fresh_chip(&mut right, p);
         let end = right.min_rect().left() - 12.0;
 
         // the logo of the intro comes by here first
@@ -181,6 +182,23 @@ impl App {
             }
             cut(paint, pos2(x, r.center().y), end - x, &page, med(13.5), p.text);
         });
+    }
+
+    /// A new version, for as long as it is not installed.
+    fn fresh_chip(&mut self, ui: &mut Ui, p: &Pal) {
+        let Some(word) = self.fresh_word() else { return };
+        ui.add_space(6.0);
+        let g = ui.painter().layout_no_wrap(word.clone(), med(12.5), p.you);
+        let (r, res) = ui.allocate_exact_size(vec2(g.size().x + 40.0, 28.0), Sense::click());
+        res.widget_info(|| WidgetInfo::labeled(Role::Button, true, &word));
+        let hot = flow(ui, res.id, res.hovered() || res.has_focus(), 0.16);
+        ui.painter().rect_filled(r, 9, mix(p.you_dim, p.raised, hot * 0.5));
+        let at = pos2(r.left() + 11.0, r.center().y);
+        ui.painter().text(at, Align2::LEFT_CENTER, ic::ARROW_CIRCLE_UP, reg(15.0), p.you);
+        ui.painter().galley(pos2(r.left() + 31.0, r.center().y - g.size().y / 2.0), g, p.you);
+        if res.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            self.fresh_open = true;
+        }
     }
 
     /// How we are connected, in a few words.

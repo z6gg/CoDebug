@@ -53,6 +53,11 @@ pub struct Cfg {
     /// play the start animation, and the one for closing
     pub intro: bool,
     pub outro: bool,
+    /// looks for new versions by itself
+    pub updates: bool,
+    /// the version you put off, and the one that ran last
+    pub later: String,
+    pub seen: String,
     /// friends can see that we are online, and send us invites
     pub reach: bool,
     /// for each agent, empty for its own choice
@@ -94,6 +99,9 @@ impl Default for Cfg {
             intro: true,
             outro: true,
             reach: true,
+            updates: true,
+            later: String::new(),
+            seen: String::new(),
             models: Default::default(),
             efforts: Default::default(),
             cmds: vec![],
