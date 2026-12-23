@@ -131,9 +131,9 @@ impl Glow {
         f.r = r;
         let on = ui.memory(|m| m.has_focus(id));
         let over = ui.rect_contains_pointer(r.expand(6.0));
-        let (dt, mouse, typed, awake) = ui.input(|i| {
+        let (dt, long, mouse, typed, front) = ui.input(|i| {
             let typed = i.events.iter().any(|e| matches!(e, Event::Text(_) | Event::Paste(_)));
-            (i.unstable_dt.min(0.05), i.pointer.latest_pos(), typed, i.viewport().focused != Some(false))
+            (i.unstable_dt.min(0.05), i.unstable_dt.min(0.12), i.pointer.latest_pos(), typed, i.viewport().focused != Some(false))
         });
         let near = |speed: f32| 1.0 - (-dt * speed).exp();
         if let Some(m) = mouse.filter(|_| over) {
@@ -149,15 +149,22 @@ impl Glow {
             f.focus = (f.focus + if on { dt / 0.5 } else { -dt / 0.6 }).clamp(0.0, 1.0);
             f.heat *= (-dt * 1.4).exp();
             f.warm += (f.heat - f.warm) * near(5.0);
-            f.turn = (f.turn + dt * (0.03 + 0.02 * f.warm)).fract();
+            f.turn = (f.turn + long * (0.03 + 0.02 * f.warm)).fract();
         }
         ui.data_mut(|d| d.insert_temp(key, f));
         if !p.still {
-            if on || over || f.focus > 0.0 || f.hover > 0.01 {
+            let aim = |to: bool, at: f32| (to as u8 as f32 - at).abs() > 0.01;
+            let chase = over && mouse.is_some_and(|m| m.distance(f.mouse) > 0.5);
+            // it rests when nobody has touched the app for a while
+            let used: f64 = ui.data(|d| d.get_temp(Id::unique("touched"))).unwrap_or(0.0);
+            let awake = front && ui.input(|i| i.time) - used < 20.0;
+            if aim(on, f.focus) || aim(over, f.hover) || chase {
                 ui.ctx().request_repaint();
-            } else if self.rest > 0.0 && awake {
+            } else if f.heat.max(f.warm) > 0.02 {
+                ui.ctx().request_repaint_after_secs(1.0 / 30.0);
+            } else if awake && (on || over || self.rest > 0.0) {
                 // it drifts so slowly that a few frames are enough
-                ui.ctx().request_repaint_after_secs(0.05);
+                ui.ctx().request_repaint_after_secs(0.1);
             }
         }
 

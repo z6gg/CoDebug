@@ -8,7 +8,7 @@ use eframe::egui::{
 use egui_phosphor::regular as ic;
 
 use super::glow::{Glow, wheel};
-use super::motion::{down as below, flow, grow, hop, moved, remember, stretch};
+use super::motion::{down as below, flow, grow, hop, moved, remember, stretch, ticks};
 use super::text;
 use super::theme::{Pal, bold, med, mono, reg};
 use crate::core::{Item, Sort};
@@ -260,7 +260,7 @@ pub fn spinner(ui: &Ui, at: Pos2, r: f32, color: Color32, still: bool) {
     });
     ui.painter().add(Shape::line(pts.collect(), Stroke::new(2.0, color)));
     if !still {
-        ui.ctx().request_repaint();
+        ticks(ui.ctx(), 1.0 / 30.0);
     }
 }
 
@@ -277,7 +277,7 @@ pub fn shimmer(ui: &mut Ui, p: &Pal, s: &str, font: FontId, wide: f32) -> Respon
     }
     job.wrap = TextWrapping::truncate_at_width(wide);
     if !p.still {
-        ui.ctx().request_repaint_after_secs(1.0 / 30.0);
+        ticks(ui.ctx(), 1.0 / 30.0);
     }
     ui.add(Label::new(job))
 }

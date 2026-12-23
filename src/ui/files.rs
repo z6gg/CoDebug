@@ -23,7 +23,7 @@ use crate::desktop;
 pub struct Files {
     root: PathBuf,
     open: HashSet<PathBuf>,
-    seen: HashMap<PathBuf, Vec<(bool, PathBuf, String)>>,
+    seen: HashMap<PathBuf, Arc<Vec<(bool, PathBuf, String)>>>,
     bufs: HashMap<PathBuf, Buf>,
     cur: Option<PathBuf>,
     err: Option<String>,
@@ -154,19 +154,24 @@ fn read(p: &Path) -> Result<Buf, String> {
 }
 
 impl Files {
-    fn list(&mut self, d: &Path) -> Vec<(bool, PathBuf, String)> {
+    fn list(&mut self, d: &Path) -> Arc<Vec<(bool, PathBuf, String)>> {
         self.seen
             .entry(d.into())
             .or_insert_with(|| {
+                // the listing knows this already, only links have to be followed
+                let folder = |e: &std::fs::DirEntry| match e.file_type() {
+                    Ok(t) if !t.is_symlink() => t.is_dir(),
+                    _ => e.path().is_dir(),
+                };
                 let mut v: Vec<_> = std::fs::read_dir(d)
                     .into_iter()
                     .flatten()
                     .flatten()
-                    .map(|e| (e.path().is_dir(), e.path(), e.file_name().to_string_lossy().into_owned()))
+                    .map(|e| (folder(&e), e.path(), e.file_name().to_string_lossy().into_owned()))
                     .filter(|e| !matches!(e.2.as_str(), ".git" | "node_modules" | "target" | "__pycache__"))
                     .collect();
-                v.sort_by_key(|e| (!e.0, e.2.to_lowercase()));
-                v
+                v.sort_by_cached_key(|e| (!e.0, e.2.to_lowercase()));
+                Arc::new(v)
             })
             .clone()
     }
@@ -234,7 +239,8 @@ impl Files {
 
     /// Something has another path now.
     fn moved(&mut self, from: &Path, to: &Path) {
-        let fix = |p: &Path| p.strip_prefix(from).ok().map(|rest| if rest.as_os_str().is_empty() { to.into() } else { to.join(rest) });
+        let fix =
+            |p: &Path| p.strip_prefix(from).ok().map(|rest| if rest.as_os_str().is_empty() { to.into() } else { to.join(rest) });
         for old in self.bufs.keys().filter(|p| p.starts_with(from)).cloned().collect::<Vec<_>>() {
             if let (Some(b), Some(new)) = (self.bufs.remove(&old), fix(&old)) {
                 self.bufs.insert(new, b);
@@ -399,17 +405,17 @@ impl Files {
         if self.typing.as_ref().is_some_and(|t| matches!(&t.job, Job::File(x) | Job::Folder(x) if x == d)) {
             self.name_box(ui, p, deep);
         }
-        for (dir, path, name) in self.list(d) {
-            if self.typing.as_ref().is_some_and(|t| t.job == Job::Name(path.clone())) {
+        for (dir, path, name) in self.list(d).iter() {
+            if self.typing.as_ref().is_some_and(|t| matches!(&t.job, Job::Name(x) if x == path)) {
                 self.name_box(ui, p, deep);
                 continue;
             }
-            arrive(ui, |ui| self.row(ui, p, (dir, &path, &name), deep, seen));
+            arrive(ui, |ui| self.row(ui, p, (*dir, path, name), deep, seen));
             // an open folder unfolds, a closed one stays until it is folded away
-            if dir {
-                let k = seen * flow(ui, egui::Id::unique(("fold", &path)), self.open.contains(&path), 0.24);
+            if *dir {
+                let k = seen * flow(ui, egui::Id::unique(("fold", path)), self.open.contains(path), 0.24);
                 if k > 0.01 {
-                    self.tree(ui, p, &path, deep + 1, k);
+                    self.tree(ui, p, path, deep + 1, k);
                 }
             }
         }
@@ -421,20 +427,22 @@ impl Files {
         let on = self.cur.as_ref() == Some(path);
         let hot = flow(ui, res.id, res.hovered(), 0.16);
         let sel = flow(ui, res.id.with("on"), on, 0.2);
-        ui.painter().rect_filled(r, 6, p.raised.gamma_multiply(sel.max(hot * 0.6)));
-        let open = self.open.contains(path);
-        let icon = match (dir, open) {
-            (true, true) => ic::FOLDER_OPEN,
-            (true, false) => ic::FOLDER,
-            _ => ic::FILE_CODE,
-        };
-        let x = r.left() + 8.0 + deep as f32 * 14.0;
-        let paint = ui.painter_at(r);
-        paint.text(pos2(x, r.center().y), Align2::LEFT_CENTER, icon, reg(16.0), if dir { p.you } else { p.muted });
-        let ink = mix(p.muted, p.text, sel);
-        paint.text(pos2(x + 23.0, r.center().y), Align2::LEFT_CENTER, name, reg(13.5), ink);
-        if self.bufs.get(path).is_some_and(|b| b.dirty) {
-            paint.circle_filled(pos2(r.right() - 10.0, r.center().y), 3.5, p.you);
+        if ui.is_rect_visible(r) {
+            ui.painter().rect_filled(r, 6, p.raised.gamma_multiply(sel.max(hot * 0.6)));
+            let open = self.open.contains(path);
+            let icon = match (dir, open) {
+                (true, true) => ic::FOLDER_OPEN,
+                (true, false) => ic::FOLDER,
+                _ => ic::FILE_CODE,
+            };
+            let x = r.left() + 8.0 + deep as f32 * 14.0;
+            let paint = ui.painter_at(r);
+            paint.text(pos2(x, r.center().y), Align2::LEFT_CENTER, icon, reg(16.0), if dir { p.you } else { p.muted });
+            let ink = mix(p.muted, p.text, sel);
+            paint.text(pos2(x + 23.0, r.center().y), Align2::LEFT_CENTER, name, reg(13.5), ink);
+            if self.bufs.get(path).is_some_and(|b| b.dirty) {
+                paint.circle_filled(pos2(r.right() - 10.0, r.center().y), 3.5, p.you);
+            }
         }
         res.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::TreeItem, true, on, name));
         let res = res.on_hover_cursor(CursorIcon::PointingHand);

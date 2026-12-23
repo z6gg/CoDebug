@@ -33,6 +33,15 @@ jobs:
           path: target/release/duobug.exe
       - name: open and close the real window
         run: ./.github/window.ps1 (Resolve-Path target/release/duobug.exe)
+      - name: compare what it takes with the last release
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --pattern Duobug.exe --dir last
+          ./.github/measure.ps1 last (Resolve-Path last/Duobug.exe)
+          ./.github/measure.ps1 new (Resolve-Path target/release/duobug.exe)
+          cargo test --locked --test clicks a_long_chat -- --nocapture
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -2,9 +2,53 @@
 //! ever goes up: when something below gets smaller, the room stays empty until it is needed again.
 //! What opens below it, like a question from the agent, covers its end and does not push it up.
 
+use eframe::egui::text_selection::LabelSelectionState;
 use eframe::egui::{Rect, ScrollArea, Ui, Vec2, vec2};
 
 use super::motion::pull;
+use crate::core::{Item, Sort};
+
+/// Which text it was, and the width and scale it was laid out in.
+type Key = (usize, usize, u32, u32);
+
+/// How tall everything in a conversation is, so what is off the screen only takes up its room.
+#[derive(Default)]
+pub struct Rows {
+    known: Vec<(Key, f32)>,
+    /// draws everything, to compare
+    pub all: bool,
+    now: bool,
+}
+
+impl Rows {
+    /// Before the first one in each frame.
+    pub fn begin(&mut self, ui: &Ui) {
+        // a selection needs every text it goes over, or copying would leave some out
+        let marked = ui.ctx().with_plugin(|s: &mut LabelSelectionState| s.has_selection());
+        self.now = self.all || marked.unwrap_or(false);
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, n: usize, i: &Item, add: impl FnOnce(&mut Ui)) {
+        // work with details opens and closes, so it is always drawn
+        if i.sort == Sort::Step && (i.ok.is_none() || !i.why.is_empty() || !i.out.is_empty()) {
+            return add(ui);
+        }
+        let (at, wide) = (ui.cursor().min, ui.available_width());
+        let key = (i.text.as_ptr() as usize, i.text.len(), wide.to_bits(), ui.ctx().pixels_per_point().to_bits());
+        if let Some((_, tall)) = self.known.get(n).filter(|k| !self.now && k.0 == key) {
+            let r = Rect::from_min_size(at, vec2(wide, *tall));
+            if !r.expand(100.0).intersects(ui.clip_rect()) {
+                ui.allocate_space(r.size());
+                return;
+            }
+        }
+        add(ui);
+        if self.known.len() <= n {
+            self.known.resize(n + 1, Default::default());
+        }
+        self.known[n] = (key, ui.min_rect().bottom() - at.y);
+    }
+}
 
 #[derive(Default)]
 pub struct Chat {

@@ -3,22 +3,25 @@
 use duobug::{frame, remote, store, ui::App};
 use eframe::egui::ViewportBuilder;
 
-/// Of the ways to draw on Windows only DirectX lets you see through the window, which the way out needs.
-#[cfg(windows)]
+/// We draw little, so the small graphics chip will do, and memory is taken in small pieces.
 fn graphics() -> eframe::WgpuConfiguration {
-    use eframe::wgpu::{Backends, wgt::Dx12SwapchainKind};
+    use eframe::wgpu::{DeviceDescriptor, MemoryHints, PowerPreference};
     let mut c = eframe::WgpuConfiguration::default();
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(s) = &mut c.wgpu_setup {
-        let d = &mut s.instance_descriptor;
-        d.backends = Backends::from_env().unwrap_or(Backends::DX12 | Backends::GL);
-        d.backend_options.dx12.presentation_system = Dx12SwapchainKind::DxgiFromVisual;
+        s.power_preference = PowerPreference::from_env().unwrap_or(PowerPreference::LowPower);
+        let base = s.device_descriptor.clone();
+        s.device_descriptor =
+            std::sync::Arc::new(move |a| DeviceDescriptor { memory_hints: MemoryHints::MemoryUsage, ..base(a) });
+        // of the ways to draw on Windows only DirectX lets you see through the window, which the way out needs
+        #[cfg(windows)]
+        {
+            use eframe::wgpu::{Backends, wgt::Dx12SwapchainKind};
+            let d = &mut s.instance_descriptor;
+            d.backends = Backends::from_env().unwrap_or(Backends::DX12 | Backends::GL);
+            d.backend_options.dx12.presentation_system = Dx12SwapchainKind::DxgiFromVisual;
+        }
     }
     c
-}
-
-#[cfg(not(windows))]
-fn graphics() -> eframe::WgpuConfiguration {
-    Default::default()
 }
 
 /// Whether what we leave empty shows what is behind the window. On X11 it can end up black.

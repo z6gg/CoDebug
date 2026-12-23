@@ -5,7 +5,7 @@ use eframe::egui::{self, Align2, Color32, CursorIcon, Id, Rect, Sense, Stroke, U
 use super::App;
 use super::glow::ring;
 use super::intro::soft;
-use super::motion::hop_from;
+use super::motion::{hop_from, ticks};
 use super::parts::{cut, mix};
 use super::theme::{Pal, bold, med, mono, reg};
 use super::tide::along;
@@ -15,7 +15,7 @@ fn sweep(ui: &Ui, p: &Pal) -> f32 {
     if p.still {
         return -1.0;
     }
-    ui.ctx().request_repaint_after_secs(1.0 / 30.0);
+    ticks(ui.ctx(), 1.0 / 30.0);
     (ui.input(|i| i.time) / 5.0).fract() as f32 * 2.2 - 0.6
 }
 

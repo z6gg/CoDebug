@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use similar::{ChangeTag, TextDiff};
@@ -28,7 +29,15 @@ pub struct Change {
     pub del: usize,
     pub fresh: bool,
     pub gone: bool,
-    pub rows: Vec<Row>,
+    pub rows: Arc<Vec<Row>>,
+    stamp: Stamp,
+}
+
+impl Change {
+    /// The same state of the same file.
+    pub fn same(&self, o: &Self) -> bool {
+        self.path == o.path && self.stamp == o.stamp && self.gone == o.gone
+    }
 }
 
 #[derive(Clone)]
@@ -80,28 +89,39 @@ impl Snap {
     }
 
     pub fn changes(&self) -> Vec<Change> {
-        let mut out = vec![];
+        self.update(&[])
+    }
+
+    /// The same, but only compares files that are not as they were in `last`.
+    pub fn update(&self, last: &[Change]) -> Vec<Change> {
+        let last: BTreeMap<&str, &Change> = last.iter().map(|c| (c.path.as_str(), c)).collect();
+        let mut out: Vec<Change> = vec![];
         let mut seen = std::collections::HashSet::new();
         for (rel, p, st) in walk(&self.dir) {
             seen.insert(rel.clone());
+            if let Some(c) = last.get(rel.as_str()).filter(|c| !c.gone && c.stamp == st) {
+                out.push((*c).clone());
+                continue;
+            }
             match self.files.get(&rel) {
                 Some((old, _)) if *old == st => {}
                 Some((_, old)) => {
                     if let Some(new) = read(&p, st.0).filter(|n| n != old) {
-                        out.push(diff(rel, old, &new));
+                        out.push(Change { stamp: st, ..diff(rel, old, &new) });
                     }
                 }
                 None if self.skipped.contains(&rel) => {}
                 None => {
                     if let Some(new) = read(&p, st.0) {
-                        out.push(Change { fresh: true, ..diff(rel, "", &new) });
+                        out.push(Change { fresh: true, stamp: st, ..diff(rel, "", &new) });
                     }
                 }
             }
         }
         for (rel, (_, old)) in &self.files {
             if !seen.contains(rel) && !self.dir.join(rel).exists() {
-                out.push(Change { gone: true, ..diff(rel.clone(), old, "") });
+                let was = last.get(rel.as_str()).filter(|c| c.gone).map(|c| (*c).clone());
+                out.push(was.unwrap_or_else(|| Change { gone: true, ..diff(rel.clone(), old, "") }));
             }
         }
         out.sort_by(|a, b| a.path.cmp(&b.path));
@@ -142,13 +162,13 @@ fn diff(path: String, old: &str, new: &str) -> Change {
             }
         }
     }
-    Change { path, add, del, fresh: false, gone: false, rows }
+    Change { path, add, del, fresh: false, gone: false, rows: Arc::new(rows), stamp: (0, None) }
 }
 
 impl Change {
     pub fn patch(&self) -> String {
         let mut s = format!("{}\n", self.path);
-        for r in &self.rows {
+        for r in self.rows.iter() {
             s += &if r.tag == '~' { "...\n".into() } else { format!("{}{}\n", r.tag, r.text) };
         }
         s
@@ -173,6 +193,10 @@ mod tests {
         let c = s.changes();
         let names: Vec<_> = c.iter().map(|c| (c.path.as_str(), c.add, c.del, c.fresh, c.gone)).collect();
         assert_eq!(names, [("b.txt", 0, 1, false, true), ("new.txt", 1, 0, true, false), ("src/a.txt", 1, 1, false, false)]);
+        let again = s.update(&c);
+        assert!(again.len() == 3 && again.iter().zip(&c).all(|(a, b)| a.same(b) && Arc::ptr_eq(&a.rows, &b.rows)));
+        std::fs::write(d.join("new.txt"), "hi there\n").unwrap();
+        assert_eq!(s.update(&c)[1].rows[0].text, "hi there");
         for c in &c {
             s.undo(c).unwrap();
         }

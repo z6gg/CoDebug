@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::agent::{Access, Kind};
 use crate::core::{Item, Role, Sort, Talk};
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Cfg {
     pub name: String,

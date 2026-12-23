@@ -19,6 +19,12 @@ struct Spot {
     pass: u64,
 }
 
+/// Goes on with something that moves all the time. Slower while another window is in front.
+pub fn ticks(ctx: &Context, secs: f32) {
+    let front = ctx.input(|i| i.viewport().focused != Some(false));
+    ctx.request_repaint_after_secs(if front { secs } else { secs.max(0.1) });
+}
+
 /// One spring for `dt` seconds, held back just enough that it never bounces.
 pub fn pull(at: &mut f32, speed: &mut f32, to: f32, dt: f32, stiff: f32) {
     // small steps, so it looks the same at any frame rate

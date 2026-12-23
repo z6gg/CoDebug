@@ -26,6 +26,7 @@ mod theme;
 mod tide;
 mod wire;
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -151,7 +152,7 @@ pub struct App {
     /// the message limit the session knows, and the size the app is shown in
     limit: u32,
     zoom: u8,
-    snap: Arc<Mutex<Option<(PathBuf, Snap)>>>,
+    snap: Arc<Mutex<Option<(PathBuf, Arc<Snap>)>>>,
     snapping: Arc<AtomicBool>,
     diffing: Arc<AtomicBool>,
     diff_at: f64,
@@ -193,8 +194,14 @@ pub struct App {
     old_hand: bool,
     leaving: bool,
     styled: Option<f32>,
-    saved: String,
+    saved: Cfg,
     probe: bool,
+    /// the folder that was there a moment ago, asking the disk takes long
+    there: RefCell<Option<(String, Instant)>>,
+    /// the saved sessions while they are read
+    loading: Option<mpsc::Receiver<Vec<Log>>>,
+    pub rows: chat::Rows,
+    past_rows: chat::Rows,
 }
 
 impl App {
@@ -291,9 +298,13 @@ impl App {
             old_hand: cfg.ready,
             leaving: false,
             styled: None,
-            saved: serde_json::to_string(&cfg).unwrap_or_default(),
+            saved: cfg.clone(),
             cfg,
             probe,
+            there: Default::default(),
+            loading: None,
+            rows: Default::default(),
+            past_rows: Default::default(),
         };
         if probe {
             update::exe();
@@ -358,7 +369,11 @@ impl App {
         }
         let dir = if self.cfg.remote { &self.cfg.share } else { &self.cfg.dir };
         let d = Path::new(dir);
-        (!dir.is_empty() && d.is_dir()).then(|| d.into())
+        let mut there = self.there.borrow_mut();
+        if !there.as_ref().is_some_and(|(k, t)| k == dir && t.elapsed() < Duration::from_secs(1)) {
+            *there = (!dir.is_empty() && d.is_dir()).then(|| (dir.clone(), Instant::now()));
+        }
+        there.is_some().then(|| d.into())
     }
 
     fn live(&self) -> bool {
@@ -631,9 +646,11 @@ impl App {
         }
         let (snap, busy, ch, wake) = (self.snap.clone(), self.snapping.clone(), self.changes.clone(), self.wake.clone());
         self.rt.spawn_blocking(move || {
-            let s = Snap::take(&dir);
+            let s = Arc::new(Snap::take(&dir));
+            let mut ch = ch.lock().unwrap();
             *snap.lock().unwrap() = Some((dir, s));
-            ch.lock().unwrap().clear();
+            ch.clear();
+            drop(ch);
             busy.store(false, Ordering::SeqCst);
             wake();
         });
@@ -646,15 +663,30 @@ impl App {
         self.diff_at = now;
         let (snap, busy, ch, wake) = (self.snap.clone(), self.diffing.clone(), self.changes.clone(), self.wake.clone());
         self.rt.spawn_blocking(move || {
-            if let Some((_, s)) = &*snap.lock().unwrap() {
-                *ch.lock().unwrap() = s.changes();
+            // no lock is held while the files are read, or the window would stand still
+            let now = || snap.lock().unwrap().as_ref().map(|s| s.1.clone());
+            let (old, s) = {
+                let ch = ch.lock().unwrap();
+                (ch.clone(), now())
+            };
+            if let Some(s) = s {
+                let new = s.update(&old);
+                let mut ch = ch.lock().unwrap();
+                let same = new.len() == ch.len() && new.iter().zip(ch.iter()).all(|(a, b)| a.same(b));
+                // unless a new snapshot was taken meanwhile
+                if !same && now().is_some_and(|n| Arc::ptr_eq(&n, &s)) {
+                    *ch = new;
+                    wake();
+                }
             }
             busy.store(false, Ordering::SeqCst);
-            wake();
         });
     }
 
     fn tick(&mut self, ctx: &egui::Context, now: f64) {
+        if ctx.input(|i| !i.events.is_empty()) {
+            ctx.data_mut(|d| d.insert_temp(egui::Id::unique("touched"), now));
+        }
         let p = self.pal(ctx);
         // the text colour stands for how far the change of theme is
         let look = p.text.r() as f32;
@@ -727,15 +759,22 @@ impl App {
             self.reload = now + 0.6;
             ctx.request_repaint_after_secs(0.7);
         }
-        if self.logs.is_none() || self.reload > 0.0 && now > self.reload {
+        let due = self.logs.is_none() || self.reload > 0.0 && now > self.reload;
+        if due && self.probe && self.loading.is_none() {
             self.reload = 0.0;
-            if self.probe {
-                let new = store::logs();
-                // a new one moves the others down, the one that is open stays open
-                let open = self.logs.iter().flatten().nth(self.log_at).map(|l| l.at);
-                self.log_at = new.iter().position(|l| Some(l.at) == open).unwrap_or(self.log_at);
-                self.logs = Some(new);
-            }
+            let ((tx, rx), wake) = (mpsc::channel(), self.wake.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(store::logs());
+                wake();
+            });
+            self.loading = Some(rx);
+        }
+        if let Some(new) = self.loading.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.loading = None;
+            // a new one moves the others down, the one that is open stays open
+            let open = self.logs.iter().flatten().nth(self.log_at).map(|l| l.at);
+            self.log_at = new.iter().position(|l| Some(l.at) == open).unwrap_or(self.log_at);
+            self.logs = Some(new);
         }
         let (busy, hosting) = (!matches!(st.phase, Phase::Idle | Phase::Ended), st.desk.is_some());
         drop(st);
@@ -754,11 +793,10 @@ impl App {
         }
 
         if self.probe {
-            let s = serde_json::to_string(&self.cfg).unwrap_or_default();
             // wait for a pause in typing before writing to disk
-            if s != self.saved && !ctx.input(|i| i.pointer.any_down() || !i.keys_down.is_empty()) {
+            if self.cfg != self.saved && !ctx.input(|i| i.pointer.any_down() || !i.keys_down.is_empty()) {
                 store::save(&self.cfg);
-                self.saved = s;
+                self.saved = self.cfg.clone();
             }
         }
         let (asked, seen) = ctx.input(|i| (i.viewport().close_requested(), i.viewport().minimized != Some(true)));
@@ -943,7 +981,9 @@ impl App {
                             ui.label(egui::RichText::new(s).font(med(14.0)).color(p.bg));
                         });
                     });
-                ctx.request_repaint();
+                // it only moves when it comes and goes
+                let rest = if age < 0.4 { 0.0 } else { (stay - 0.3 - age).max(0.0) };
+                ctx.request_repaint_after_secs(rest);
             }
         }
     }

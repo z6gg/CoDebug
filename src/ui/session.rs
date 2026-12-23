@@ -104,7 +104,12 @@ impl App {
                             let open = |g: &&Gift| !g.key.0 && g.step == Step::Asked;
                             s.gifts.iter().filter(open).filter(|_| slim).take(2).cloned().collect()
                         };
-                        let part = (asks.iter().take(2).map(|a| a.id.clone()).collect::<Vec<_>>(), mood as u8, self.core.state.lock().unwrap().back, offers.len());
+                        let part = (
+                            asks.iter().take(2).map(|a| a.id.clone()).collect::<Vec<_>>(),
+                            mood as u8,
+                            self.core.state.lock().unwrap().back,
+                            offers.len(),
+                        );
                         grow(ui, egui::Id::unique("asks"), p.still, |ui| {
                             swap(ui, egui::Id::unique("asks-part"), part, 12.0, p.still, |ui| {
                                 // the box for files is only there when the window is wide enough
@@ -148,11 +153,12 @@ impl App {
                             text::line(ui, p, &st.task, p.text, 18.0);
                         }
                         let mut moving = false;
+                        self.rows.begin(ui);
                         for (n, i) in st.items.iter().enumerate() {
                             let born = self.born.get(n).copied().unwrap_or(0.0);
                             let age = (now - born) as f32;
                             if p.still || age > 0.5 {
-                                parts::item(ui, p, n, i, 1.0, 0.0, p.still);
+                                self.rows.show(ui, n, i, |ui| parts::item(ui, p, n, i, 1.0, 0.0, p.still));
                                 continue;
                             }
                             // each has its full height from the start, or everything above it would

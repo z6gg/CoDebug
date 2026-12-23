@@ -3,7 +3,7 @@
 use eframe::egui::{Align2, Color32, Id, Painter, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use egui_phosphor::regular as ic;
 
-use super::motion::{hop, leap, swap};
+use super::motion::{hop, leap, swap, ticks};
 use super::parts::{blend, cut, mix, spinner};
 use super::theme::{Pal, bold, med, reg};
 use crate::core::{Mood, Peer, Phase, Role, State};
@@ -134,7 +134,7 @@ pub fn show(ui: &mut Ui, p: &Pal, st: &State, ready: &str, pulses: &[(f64, bool)
             x += step;
         }
         if seeking && !still {
-            ui.ctx().request_repaint();
+            ticks(ui.ctx(), 1.0 / 30.0);
         }
     }
     let word = match (&st.phase, &st.path) {

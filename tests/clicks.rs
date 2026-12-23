@@ -333,3 +333,32 @@ fn a_past_session_opens_again() {
     assert_eq!(h.state().tab, Tab::Session);
     click(&mut h, "End session");
 }
+
+/// What is off the screen in a long chat is not drawn, and nothing moves because of it.
+#[test]
+fn a_long_chat_is_quick() {
+    let dir = agents();
+    let mut h = window(Kind::Claude, &dir, "");
+    let long = |n: usize| {
+        let text = format!("Message {n}\n{}", "One more line of words. ".repeat(8 + n % 5));
+        Item::new(n % 2 == 0, Sort::Agent, "Claude", &text)
+    };
+    {
+        let mut s = h.state().core.state.lock().unwrap();
+        (s.phase, s.agent, s.up, s.task) = (Phase::Live, "Claude".into(), true, "the port is closed".into());
+        s.items = (0..400).map(long).collect();
+    }
+    let mut took = [Duration::ZERO; 2];
+    let mut at = [0.0; 2];
+    for (n, all) in [true, false].into_iter().enumerate() {
+        h.state_mut().rows.all = all;
+        h.run_steps(60);
+        let from = std::time::Instant::now();
+        h.run_steps(30);
+        (took[n], at[n]) = (from.elapsed() / 30, h.state().chat.off);
+    }
+    println!("a frame with 400 messages: {:?}, before {:?}", took[1], took[0]);
+    assert!(at[0] > 5000.0 && (at[0] - at[1]).abs() < 1.0, "{at:?}");
+    assert!(h.query_by_label("Message 399").is_some() && h.query_by_label("Message 5").is_none());
+    assert!(took[1] * 2 < took[0], "{took:?}");
+}

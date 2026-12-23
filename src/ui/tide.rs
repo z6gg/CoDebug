@@ -5,7 +5,7 @@ use std::f32::consts::TAU;
 use eframe::egui::{Color32, Context, Mesh, Painter, Rect, Shape, pos2};
 
 use super::intro::tint;
-use super::motion::pull;
+use super::motion::{pull, ticks};
 use super::parts::mix;
 use super::theme::Pal;
 
@@ -68,7 +68,7 @@ impl Tide {
             (self.level, self.speed, self.power) = (0.0, 0.0, 0.0);
         } else if (self.level - level).abs() + self.speed.abs() < 0.01 {
             // slow enough for fewer frames
-            ctx.request_repaint_after_secs(1.0 / 30.0);
+            ticks(ctx, 1.0 / 30.0);
         } else {
             ctx.request_repaint();
         }

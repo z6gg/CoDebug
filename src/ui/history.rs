@@ -7,7 +7,7 @@ use super::text;
 use super::theme::{Pal, bold, reg};
 use super::{App, Tab};
 use crate::agent::Status;
-use crate::core::{Do, Go, Phase, Role, Sort, join};
+use crate::core::{Do, Go, Item, Phase, Role, Sort, join};
 use crate::pals::Friend;
 use crate::store::{self, Log};
 
@@ -90,7 +90,9 @@ impl App {
                 std::thread::spawn(move || {
                     let name: String = l.title().chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).take(60).collect();
                     let name = format!("{}.md", name.split_whitespace().collect::<Vec<_>>().join(" "));
-                    let Some(f) = rfd::FileDialog::new().set_title("Save this chat").set_file_name(name).save_file() else { return };
+                    let Some(f) = rfd::FileDialog::new().set_title("Save this chat").set_file_name(name).save_file() else {
+                        return;
+                    };
                     let word = match std::fs::write(&f, l.markdown()) {
                         Ok(()) => format!("Saved as {}", f.file_name().unwrap_or_default().to_string_lossy()),
                         Err(e) => format!("Could not save it: {e}"),
@@ -171,6 +173,7 @@ impl App {
 
     /// Changes one past session, or takes it away, while the open one stays open.
     fn change(&mut self, at: u64, f: impl FnOnce(&mut Log)) {
+        self.reread();
         let open = self.logs.iter().flatten().nth(self.log_at).map(|l| l.at);
         let Some(all) = &mut self.logs else { return };
         if let Some(l) = all.iter_mut().find(|l| l.at == at) {
@@ -183,7 +186,15 @@ impl App {
         self.log_at = all.iter().position(|l| Some(l.at) == open).unwrap_or(0);
     }
 
+    /// What is being read right now is about to be old.
+    fn reread(&mut self) {
+        if self.loading.take().is_some() {
+            self.reload = f64::MIN_POSITIVE;
+        }
+    }
+
     fn drop_log(&mut self, at: u64, now: f64) {
+        self.reread();
         let open = self.logs.iter().flatten().nth(self.log_at).map(|l| l.at);
         let Some(all) = &mut self.logs else { return };
         all.retain(|l| l.at != at);
@@ -278,13 +289,13 @@ impl App {
                             }
                         });
                         ui.add_space(8.0);
+                        self.past_rows.begin(ui);
                         for (n, i) in l.items.iter().enumerate() {
-                            let mut i = i.clone();
                             // it was still going when the session ended
-                            if i.sort == Sort::Step {
-                                i.ok = i.ok.or(Some(false));
-                            }
-                            arrive(ui, |ui| parts::item(ui, p, n, &i, 1.0, 0.0, true));
+                            let cut = i.sort == Sort::Step && i.ok.is_none();
+                            let cut = cut.then(|| Item { ok: Some(false), ..i.clone() });
+                            let i = cut.as_ref().unwrap_or(i);
+                            self.past_rows.show(ui, n, i, |ui| arrive(ui, |ui| parts::item(ui, p, n, i, 1.0, 0.0, true)));
                         }
                     });
                 });
