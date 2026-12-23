@@ -411,7 +411,7 @@ pub fn column<R>(ui: &mut Ui, wide: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 /// The rounded box you write in, with the light around it. `rest` is how much of it is always there.
 pub fn composer<R>(ui: &mut Ui, p: &Pal, id: egui::Id, rest: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let rest = rest.max(0.6 * p.free());
+    let rest = rest.max(0.8 * p.free());
     let glow = Glow { bend: 18.0, rest, power: if rest > 0.0 { 1.0 } else { 0.7 } };
     glow.show(ui, p, id, |ui| {
         let res = Frame::new()

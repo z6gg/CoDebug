@@ -114,21 +114,6 @@ impl Pal {
         }
     }
 
-    /// Cooler while the agent only reads, warmer when it works freely.
-    pub fn heated(self, heat: f32) -> Self {
-        let (tone, k) = if heat < 1.0 { (hex(0x2f8fd8), 1.0 - heat) } else { (hex(0xff4a5c), heat - 1.0) };
-        let f = |c: Color32, much: f32| c.lerp_to_gamma(tone, much * k);
-        Self {
-            heat,
-            shell: f(self.shell, 0.055),
-            bg: f(self.bg, 0.022),
-            panel: f(self.panel, 0.04),
-            raised: f(self.raised, 0.09),
-            line: f(self.line, 0.17),
-            ..self
-        }
-    }
-
     /// The one of three that fits how much the agent may do, or something between two of them.
     pub fn by(&self, v: [f32; 3]) -> f32 {
         let i = (self.heat as usize).min(1);

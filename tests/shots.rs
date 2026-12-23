@@ -625,12 +625,19 @@ fn modes() {
             h.render().expect("render").save(format!("shots/{name}-{n:02}.png")).unwrap();
         };
         h.run_steps(20);
+        // only the light around the box may change, not the rest of the app
+        let calm = |h: &mut Harness<App>| {
+            let pic = h.render().expect("render");
+            [(120, 780), (120, 500), (700, 60), (700, 780), (1210, 795)].map(|(x, y)| *pic.get_pixel(x, y))
+        };
+        let before = calm(&mut h);
         for (was, new) in [("Ask me", "Edit freely"), ("Edit freely", "Read only")] {
             h.get_by_label(was).click();
             snap(&mut h, 10);
             h.get_by_label(new).click();
             for steps in [3, 3, 4, 6, 10, 40] {
                 snap(&mut h, steps);
+                assert_eq!(calm(&mut h), before, "{new} changes the whole app");
             }
         }
         assert_eq!(h.state().cfg.access, Access::Read);

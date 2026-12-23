@@ -303,10 +303,7 @@ impl App {
             for (n, s) in ["Your agent", "Your friend's agent"].into_iter().enumerate() {
                 let e = t - acts[n] - 0.35;
                 if film && e > 0.0 && gone > 0.0 {
-                    let spot = pos2(
-                        tiles[n].center().x,
-                        tiles[0].bottom().max(tiles[1].bottom()) + 38.0 + (1.0 - glide(e / 0.9)) * 12.0,
-                    );
+                    let spot = pos2(tiles[n].center().x, tiles[n].bottom() + 38.0 + (1.0 - glide(e / 0.9)) * 12.0);
                     paint.text(spot, Align2::CENTER_CENTER, s, bold(20.0), p.text.gamma_multiply(soft(e / 0.7) * gone));
                 }
             }

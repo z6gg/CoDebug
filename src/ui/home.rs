@@ -114,10 +114,6 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let b = btn_on(ui, p, Look::Main, "", "Start session", why.is_none());
                     let hit = b.clicked();
-                    self.eager = why.is_none() && b.hovered();
-                    if why.is_none() {
-                        mode::eager(ui, p, b.rect);
-                    }
                     if let Some(w) = why {
                         b.on_hover_text(w);
                     }
