@@ -151,6 +151,7 @@ fn live(s: &mut State) {
         why: String::new(),
         warn: String::new(),
         who: String::new(),
+        left: false,
     }];
 }
 
@@ -220,6 +221,7 @@ fn far(s: &mut State, role: Role) {
             why: "Close the old copy of the game server".into(),
             warn: String::new(),
             who: String::new(),
+            left: false,
         }];
     }
 }
@@ -797,6 +799,7 @@ fn film() {
             why: String::new(),
             warn: String::new(),
             who: String::new(),
+            left: false,
         }];
     });
     roll(&mut h, 40);

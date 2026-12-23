@@ -64,11 +64,10 @@ enum Act {
 
 /// What is wrong with a name.
 fn fits(name: &str) -> Result<(), String> {
-    let bad = |c: char| c.is_control() || c == '/' || cfg!(windows) && r#"<>:"|?*\"#.contains(c);
     if name.is_empty() || name == "." || name == ".." {
         return Err("Type a name first".into());
     }
-    if let Some(c) = name.chars().find(|c| bad(*c)) {
+    if let Some(c) = name.chars().find(|c| desktop::odd(*c)) {
         return Err(format!("A name can't have {c} in it"));
     }
     if cfg!(windows) && name.ends_with(['.', ' ']) {

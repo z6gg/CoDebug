@@ -162,7 +162,7 @@ impl App {
                         _ if here.contains(&f.id) => ("Here", true, p.ok),
                         Some(Sent::Going) => ("Sending", true, p.faint),
                         Some(Sent::There) => ("Invited", true, p.friend),
-                        Some(Sent::No) => ("Can't right now", false, p.you),
+                        Some(Sent::No) => ("Declined", false, p.bad),
                         Some(Sent::Lost) => ("Not reached", false, p.bad),
                         None if f.busy => ("In a session", false, p.faint),
                         None => ("Invite", false, p.faint),
@@ -429,7 +429,7 @@ impl App {
             if btn(ui, p, Look::Main, ic::CHECK, if c.again { "Continue" } else if c.far { "Have a look" } else { "Join" }).clicked() {
                 out = Some(true);
             }
-            if btn(ui, p, Look::Quiet, "", "Not now").clicked() {
+            if btn(ui, p, Look::Quiet, "", "Decline").clicked() {
                 out = Some(false);
             }
             out

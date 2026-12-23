@@ -11,6 +11,7 @@ use super::theme::{Pal, bold, med, mono, reg};
 use super::{App, Tab, text, wire};
 use crate::agent::{Access, Ask, Reply, What};
 use crate::core::{Do, Item, Mood, Phase, Role, Sort, Talk};
+use crate::gift::{Gift, Step};
 
 const wide: f32 = 760.0;
 
@@ -35,7 +36,8 @@ impl App {
             )
         };
         // the link card needs room, a narrow window has the same facts in the title bar
-        if ui.available_width() > 860.0 {
+        let slim = ui.available_width() <= 860.0;
+        if !slim {
             Panel::right("link")
                 .exact_size(272.0)
                 .resizable(false)
@@ -85,6 +87,8 @@ impl App {
                             say(ui, &format!("{count} of {cap} messages used"), reg(12.5), p.faint);
                         },
                     );
+                    ui.add_space(4.0);
+                    self.gift_card(ui, p);
                 });
         }
         Panel::bottom("say")
@@ -95,9 +99,18 @@ impl App {
                 column(ui, wide, |ui| {
                     ui.spacing_mut().item_spacing.y = 10.0;
                     if live {
-                        let part = (asks.iter().take(2).map(|a| a.id.clone()).collect::<Vec<_>>(), mood as u8, self.core.state.lock().unwrap().back);
+                        let offers: Vec<_> = {
+                            let s = shared.lock().unwrap();
+                            let open = |g: &&Gift| !g.key.0 && g.step == Step::Asked;
+                            s.gifts.iter().filter(open).filter(|_| slim).take(2).cloned().collect()
+                        };
+                        let part = (asks.iter().take(2).map(|a| a.id.clone()).collect::<Vec<_>>(), mood as u8, self.core.state.lock().unwrap().back, offers.len());
                         grow(ui, egui::Id::unique("asks"), p.still, |ui| {
                             swap(ui, egui::Id::unique("asks-part"), part, 12.0, p.still, |ui| {
+                                // the box for files is only there when the window is wide enough
+                                for g in &offers {
+                                    self.gift_row(ui, p, g);
+                                }
                                 for a in asks.iter().take(2) {
                                     self.approval(ui, p, a, &agent, &friend, role);
                                 }
@@ -212,6 +225,15 @@ impl App {
                     if !a.why.is_empty() {
                         say(ui, &format!("Reason: {}", a.why), reg(14.0), p.muted);
                     }
+                    let (away, looks) = {
+                        let s = self.core.state.lock().unwrap();
+                        (s.away.map_or("", |k| k.name()), s.looks.as_ref() == Some(&a.id))
+                    };
+                    if looks {
+                        shimmer(ui, p, &format!("{away} is looking at this for you"), med(13.5), wide);
+                    } else if a.left {
+                        say(ui, &format!("{away} left this one to you"), med(13.5), p.you);
+                    }
                     Frame::new().fill(p.bg).corner_radius(10).inner_margin(12).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ScrollArea::vertical().id_salt(&a.id).max_height(150.0).show(ui, |ui| {
@@ -271,7 +293,7 @@ impl App {
                         if a.keep && btn(ui, p, Look::Plain, "", "Allow for this session").clicked() {
                             r = Some(Reply::Session);
                         }
-                        if btn(ui, p, Look::Bad, "", "Deny").clicked() {
+                        if btn(ui, p, Look::Bad, "", "Decline").clicked() {
                             r = Some(Reply::Deny);
                         }
                         if let Some(r) = r {

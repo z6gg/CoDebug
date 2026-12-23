@@ -1,6 +1,11 @@
 //! The user's own file manager and recycle bin.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Can't be in a file name.
+pub fn odd(c: char) -> bool {
+    c.is_control() || c == '/' || cfg!(windows) && r#"<>:"|?*\"#.contains(c)
+}
 
 /// Shows a folder in whichever file manager the user has set up.
 pub fn open(dir: &Path) {
@@ -52,5 +57,40 @@ pub fn trash(p: &Path) -> Result<(), String> {
         Ok(o) if o.status.success() => Ok(()),
         Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_owned()),
         Err(_) => Err("There is no trash on this system".into()),
+    }
+}
+
+/// Where the user's downloads go.
+#[cfg(windows)]
+pub fn downloads() -> PathBuf {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath},
+    };
+    let mut raw = std::ptr::null_mut();
+    let found = unsafe {
+        let ok = SHGetKnownFolderPath(&FOLDERID_Downloads, 0, std::ptr::null_mut(), &mut raw) == 0;
+        let n = if ok { (0..).take_while(|n| *raw.add(*n) != 0).count() } else { 0 };
+        let s = ok.then(|| std::ffi::OsString::from_wide(std::slice::from_raw_parts(raw, n)));
+        CoTaskMemFree(raw as _);
+        s
+    };
+    found.map_or_else(|| std::env::home_dir().unwrap_or_default().join("Downloads"), PathBuf::from)
+}
+
+#[cfg(not(windows))]
+pub fn downloads() -> PathBuf {
+    let own = std::process::Command::new("xdg-user-dir").arg("DOWNLOAD").output().ok();
+    let own = own.map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim())).filter(|p| p.is_absolute());
+    own.unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join("Downloads"))
+}
+
+/// Lets Windows know that a file came from someone else, so it checks programs before they run.
+pub fn mark(f: &Path) {
+    if cfg!(windows) {
+        let mut s = f.as_os_str().to_owned();
+        s.push(":Zone.Identifier");
+        let _ = std::fs::write(s, "[ZoneTransfer]\r\nZoneId=3\r\n");
     }
 }

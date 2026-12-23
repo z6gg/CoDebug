@@ -266,16 +266,17 @@ pub struct Tune {
     pub effort: String,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum What {
     Edit,
     Run,
+    #[default]
     Other,
     /// answered with words
     Question,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Ask {
     pub id: String,
     pub what: What,
@@ -290,6 +291,8 @@ pub struct Ask {
     pub warn: String,
     /// whose PC or whose words it is about, when that is not clear
     pub who: String,
+    /// whoever answers while you are away wants you to decide
+    pub left: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -354,6 +357,15 @@ fn desk(door: &Door) -> std::io::Result<(PathBuf, PathBuf)> {
 }
 
 impl Agent {
+    /// One that only thinks and answers.
+    pub fn alone(kind: Kind, exe: &Path, dir: &Path, tune: &Tune, ev: UnboundedSender<Ev>) -> Result<Self, String> {
+        let mut c = kind.command(exe, tune, None);
+        if kind == Kind::Claude {
+            c.args(["--tools", "", "--strict-mcp-config", "--disable-slash-commands"]);
+        }
+        Self::open(kind, c, dir, tune, None, true, ev)
+    }
+
     /// Dropping the Agent ends the process. With a `door` it works on the friend's PC and not in `dir`.
     pub fn start(
         kind: Kind,
@@ -366,7 +378,19 @@ impl Agent {
         let tools: Tools = door.map(|d| d.program());
         let desk = door.map(desk).transpose().map_err(|e| format!("Could not prepare the tools: {e}"))?;
         let dir = desk.as_ref().map_or(dir, |d| &d.0);
-        let mut c = kind.command(exe, tune, desk.as_ref().map(|d| d.1.as_path()));
+        let c = kind.command(exe, tune, desk.as_ref().map(|d| d.1.as_path()));
+        Self::open(kind, c, dir, tune, tools, false, ev)
+    }
+
+    fn open(
+        kind: Kind,
+        mut c: Command,
+        dir: &Path,
+        tune: &Tune,
+        tools: Tools,
+        mute: bool,
+        ev: UnboundedSender<Ev>,
+    ) -> Result<Self, String> {
         c.current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // a session started from inside another agent must not inherit its markers
         c.env_remove("CLAUDECODE").env_remove("CLAUDE_CODE_ENTRYPOINT");
@@ -376,7 +400,7 @@ impl Agent {
         let dir = dir.to_string_lossy().into_owned();
         let drv: Box<dyn Driver> = match kind {
             Kind::Claude => Box::new(Claude::new(dir)),
-            Kind::Codex => Box::new(Codex { tools, tune: tune.clone(), ..Codex::new(dir) }),
+            Kind::Codex => Box::new(Codex { tools, mute, tune: tune.clone(), ..Codex::new(dir) }),
             Kind::Antigravity => Box::new(Acp { tools, model: tune.model.clone(), ..Acp::new(dir) }),
         };
         tokio::spawn(run(kid, drv, rx, ev));
@@ -611,6 +635,7 @@ impl Driver for Claude {
                     why: String::new(),
                     warn: String::new(),
                     who: String::new(),
+                    left: false,
                 }));
                 self.asks.insert(id, q.clone());
             }
@@ -653,6 +678,8 @@ struct Codex {
     base: Tune,
     /// set once you let it out of its sandbox, or back in
     full: Option<bool>,
+    /// may only look
+    mute: bool,
     n: u64,
 }
 
@@ -670,6 +697,7 @@ impl Codex {
             tune: Tune::default(),
             base: Tune::default(),
             full: None,
+            mute: false,
             n: 2,
         }
     }
@@ -744,6 +772,9 @@ impl Driver for Codex {
         }
         if let Some(on) = self.full {
             p["sandboxPolicy"] = json!({"type": if on { "dangerFullAccess" } else { "workspaceWrite" }});
+        }
+        if self.mute {
+            p["sandboxPolicy"] = json!({"type": "readOnly"});
         }
         self.call("turn/start", p, o);
     }
@@ -850,6 +881,7 @@ impl Codex {
                 why: String::new(),
                 warn: String::new(),
                 who: String::new(),
+                left: false,
             },
             "item/fileChange/requestApproval" => {
                 let (paths, diff) = self.edits.get(p["itemId"].as_str().unwrap_or_default()).cloned().unwrap_or_default();
@@ -863,6 +895,7 @@ impl Codex {
                     why: String::new(),
                     warn: String::new(),
                     who: String::new(),
+                    left: false,
                 }
             }
             // things we never grant, answered so the turn does not hang
@@ -1104,6 +1137,7 @@ impl Driver for Acp {
                     why: String::new(),
                     warn: String::new(),
                     who: String::new(),
+                    left: false,
                 }));
             }
             _ if !v["id"].is_null() => {

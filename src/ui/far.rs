@@ -146,7 +146,7 @@ impl App {
 
     pub fn lead_menu(&mut self, ui: &mut Ui, p: &Pal) {
         let at = leads.iter().position(|l| l.0 == self.cfg.lead).unwrap_or(0);
-        let c = mode::button(ui, p, leads[at].0, leads[at].1);
+        let c = self.may_button(ui, p, leads[at].0, leads[at].1);
         menu(ui, &c, |ui| {
             for one in leads {
                 if mode::choice(ui, p, 480.0, one, one.0 == leads[at].0) {
@@ -154,6 +154,7 @@ impl App {
                     self.core.act(Do::Access(one.0));
                 }
             }
+            self.away_choice(ui, p, 480.0, self.cfg.lead);
         });
     }
 
@@ -170,7 +171,7 @@ impl App {
     }
 
     pub fn guest_menu(&mut self, ui: &mut Ui, p: &Pal) {
-        let c = mode::button(ui, p, self.cfg.guest, lets[self.cfg.guest as usize].1);
+        let c = self.may_button(ui, p, self.cfg.guest, lets[self.cfg.guest as usize].1);
         menu(ui, &c, |ui| {
             for one in lets {
                 if mode::choice(ui, p, 430.0, one, one.0 == self.cfg.guest) {
@@ -178,6 +179,7 @@ impl App {
                     self.core.act(Do::Access(one.0));
                 }
             }
+            self.away_choice(ui, p, 430.0, self.cfg.guest);
         });
     }
 
@@ -288,8 +290,11 @@ impl App {
                     if btn(ui, p, Look::Plain, pic, word).clicked() {
                         self.core.act(Do::Pause(!paused));
                     }
+                    let away = self.core.state.lock().unwrap().away;
                     let s = if paused {
                         format!("{agent} is on hold and can't do anything here")
+                    } else if let Some(k) = away {
+                        format!("{agent} can work on this PC, and {} answers for you", k.name())
                     } else {
                         format!("{agent}, {friend}'s agent, can work on this PC")
                     };

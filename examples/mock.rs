@@ -86,6 +86,11 @@ fn main() {
                 continue;
             }
             assert!(v["message"]["content"].as_str().unwrap().len() > 10);
+            if v["message"]["content"].as_str().unwrap().starts_with("You decide for your user") {
+                assert!(has("--strict-mcp-config"));
+                out(json!({"type": "result", "subtype": "success", "is_error": false, "result": "yes\nIt fits the task."}));
+                continue;
+            }
             out(json!({"type": "stream_event", "event": {"type": "message_start"}, "parent_tool_use_id": null}));
             out(json!({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"text": "thinking"}}}));
             out(

@@ -16,6 +16,10 @@ use tokio::sync::{mpsc::UnboundedSender, oneshot};
 use crate::agent::{Access, What};
 use crate::proc::{self, Job, Wake};
 
+/// Warnings about things nobody may say yes to for you.
+pub const never: [&str; 2] =
+    ["Careful. This has characters in it that you can't see.", "This file can hold passwords or keys."];
+
 /// One thing the agent wants to do on the other PC.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Act {
@@ -88,7 +92,7 @@ impl Act {
     /// What to look out for before saying yes.
     pub fn warn(&self, dir: &Path) -> &'static str {
         match self {
-            Act::Run { line, .. } if sly(line) => "Careful. This has characters in it that you can't see.",
+            Act::Run { line, .. } if sly(line) => never[0],
             Act::Run { line, .. } if risky(line) => {
                 "Look closely. This kind of command can delete things, change the system or open private files."
             }
@@ -96,7 +100,7 @@ impl Act {
                 "This is long. Scroll down and read all of it."
             }
             _ => match self.path() {
-                Some(p) if hidden(dir, p) => "This file can hold passwords or keys.",
+                Some(p) if hidden(dir, p) => never[1],
                 Some(p) if place(dir, p).is_none() => "This is outside the folder you picked.",
                 _ => "",
             },

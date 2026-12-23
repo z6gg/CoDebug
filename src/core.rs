@@ -3,12 +3,16 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 
 use crate::agent::{self, Access, Agent, Ask, Cmd, Kind, Reply, Tune, What};
+use crate::away::{self, Case, Judge, Scene, Verdict};
+use crate::gift::{self, Gift, Key, Note, Step};
+use crate::desktop;
 use crate::net::{self, Body, Code, Desk, Link, Opts, Who};
 use crate::pals::Card;
 use crate::proc::Wake;
@@ -135,6 +139,8 @@ pub struct Peer {
     /// what they let our agent do on their PC, and whether they paused it there
     pub theirs: Option<Access>,
     pub held: bool,
+    /// their app can be given files
+    pub files: bool,
 }
 
 #[derive(Default)]
@@ -161,6 +167,11 @@ pub struct State {
     pub items: Vec<Item>,
     pub draft: String,
     pub asks: Vec<Ask>,
+    /// files that were given or offered, the newest last
+    pub gifts: Vec<Gift>,
+    /// who answers for you while you are away, and the request it is looking at
+    pub away: Option<Kind>,
+    pub looks: Option<String>,
     pub count: u32,
     /// 0 for no limit
     pub cap: u32,
@@ -237,6 +248,14 @@ pub enum Do {
     Answer(String, Reply),
     Access(Access),
     Tune(Tune),
+    /// hands these to everyone who can take them
+    Give(Vec<PathBuf>),
+    /// the answer to what someone wants to give us
+    Take(Key, bool),
+    /// stops one that is on its way
+    Drop(Key),
+    /// your agent answers for you, or you are back
+    Away(Option<Judge>),
     Pause(bool),
     Retry,
     /// raises the limit by this many messages
@@ -260,6 +279,7 @@ impl Core {
         let (_, arx) = unbounded_channel();
         let (_, hrx) = unbounded_channel();
         let (_, crx) = unbounded_channel();
+        let (gtx, grx) = unbounded_channel();
         let e = Engine {
             st: state.clone(),
             wake,
@@ -292,6 +312,11 @@ impl Core {
             wait: HashMap::new(),
             yes: HashSet::new(),
             next: 0,
+            work: Default::default(),
+            gtx,
+            grx,
+            away: None,
+            case: None,
         };
         rt.spawn(e.run(rx));
         Self { state, tx }
@@ -341,6 +366,23 @@ struct Engine {
     wait: HashMap<String, Wait>,
     yes: HashSet<String>,
     next: u64,
+    work: gift::Work,
+    gtx: UnboundedSender<gift::Ev>,
+    grx: UnboundedReceiver<gift::Ev>,
+    away: Option<Judge>,
+    /// the request your agent looks at while you are away
+    case: Option<Case>,
+}
+
+async fn hear(c: &mut Option<Case>) -> Option<agent::Ev> {
+    match c {
+        // an answer that takes this long is left to you
+        Some(c) => Some(match tokio::time::timeout(Duration::from_secs(120), c.rx.recv()).await {
+            Ok(e) => e.unwrap_or(agent::Ev::Exit(String::new())),
+            Err(_) => agent::Ev::Failed("It took too long".into()),
+        }),
+        None => None,
+    }
 }
 
 enum Wait {
@@ -402,13 +444,18 @@ impl Engine {
     async fn run(mut self, mut rx: UnboundedReceiver<Do>) {
         loop {
             tokio::select! {
-                Some(d) = rx.recv() => self.act(d),
+                d = rx.recv() => match d {
+                    Some(d) => self.act(d),
+                    None => break,
+                },
                 Some(e) = self.nrx.recv() => self.net(e),
                 Some(e) = self.arx.recv() => self.agent(e),
                 Some(c) = self.crx.recv() => self.call(c),
                 Some(e) = self.hrx.recv() => self.hands(e),
-                else => break,
+                Some(e) = self.grx.recv() => self.gifts(e),
+                Some(e) = hear(&mut self.case) => self.verdict(e),
             }
+            self.review();
         }
     }
 
@@ -468,8 +515,8 @@ impl Engine {
         }
         let me = self.me();
         let all: Vec<Who> = self.up(|s| {
-            let host = Who { id: 0, name: me.name, agent: me.agent, up: true, mood: s.mood, note: String::new(), card: me.card };
-            let rest = s.peers.iter().cloned().map(|p| Who {
+            let host = Who { id: 0, name: me.name, agent: me.agent, up: true, mood: s.mood, note: String::new(), card: me.card, files: true };
+            let rest = s.peers.iter().filter(|p| p.id <= ghost).cloned().map(|p| Who {
                 id: p.id,
                 name: p.name,
                 agent: p.agent,
@@ -477,6 +524,7 @@ impl Engine {
                 mood: p.mood,
                 note: p.note,
                 card: p.card,
+                files: p.files,
             });
             std::iter::once(host).chain(rest).collect()
         });
@@ -598,6 +646,51 @@ impl Engine {
                     g.tune = t;
                 }
             }
+            Do::Give(all) => {
+                let to: Vec<(u32, String)> = self.up(|s| {
+                    let can = |p: &&Peer| p.up && p.files;
+                    s.peers.iter().filter(can).map(|p| (p.id, p.name.clone())).collect()
+                });
+                let name = gift::title(&all);
+                for (id, who) in to {
+                    self.next += 1;
+                    // a session that was opened again counts from the start
+                    let key = (true, id, store::now() * 1000 + self.next % 1000);
+                    let path = all.first().cloned().unwrap_or_default();
+                    let g = Gift { who, path, many: all.len() > 1, ..Gift::new(key, &name) };
+                    self.up(|s| s.gifts.push(g));
+                    self.work.give(key, all.clone(), name.clone(), self.gtx.clone());
+                }
+            }
+            Do::Take(key, yes) => {
+                let Some(g) = self.gift(key, |g| {
+                    g.step = if yes { Step::Going } else { Step::Declined };
+                    g.clone()
+                }) else {
+                    return;
+                };
+                if yes {
+                    self.work.take(&g, desktop::downloads(), self.gtx.clone());
+                }
+                self.tell(key, Note::Answer(yes));
+            }
+            Do::Drop(key) => {
+                self.work.drop(key);
+                self.gift(key, |g| g.step = Step::Stopped("You stopped it".into()));
+                let me = self.go.as_ref().map_or(String::new(), |g| g.name.clone());
+                self.tell(key, Note::Stop(key.0, format!("{me} stopped it")));
+            }
+            Do::Away(j) => {
+                self.case = None;
+                let kind = j.as_ref().map(|j| j.kind);
+                self.away = j;
+                self.up(|s| {
+                    (s.away, s.looks) = (kind, None);
+                    for a in &mut s.asks {
+                        a.left = false;
+                    }
+                });
+            }
             Do::Pause(true) => {
                 self.paused = true;
                 self.halt();
@@ -632,6 +725,185 @@ impl Engine {
                 self.up(|s| *s = State { epoch: s.epoch, ..Default::default() });
             }
         }
+    }
+
+    fn gift<R>(&self, key: Key, f: impl FnOnce(&mut Gift) -> R) -> Option<R> {
+        self.up(|s| s.gifts.iter_mut().find(|g| g.key == key).map(f))
+    }
+
+    /// Something about a gift for the PC at its other end. Guests reach each other through the host.
+    fn tell(&self, (_, id, n): Key, note: Note) {
+        let b = Body::Gift(id, n, note);
+        if self.host { self.send_to(id, b) } else { self.send(b) }
+    }
+
+    /// What our own threads say about it.
+    fn gifts(&mut self, e: gift::Ev) {
+        use gift::Ev;
+        let (Ev::Tell(key, _) | Ev::Size(key, ..) | Ev::Done(key, _) | Ev::Saved(key, _) | Ev::Fail(key, _)) = &e;
+        let key = *key;
+        if !self.work.has(key) {
+            return;
+        }
+        match e {
+            Ev::Tell(_, n) => {
+                if matches!(n, Note::Offer { .. }) {
+                    self.gift(key, |g| g.step = Step::Asked);
+                    self.up(|s| s.sent += 1);
+                }
+                self.tell(key, n);
+            }
+            Ev::Size(_, files, size) => {
+                self.gift(key, |g| (g.files, g.size) = (files, size));
+            }
+            Ev::Done(_, n) => {
+                self.gift(key, |g| g.done = n);
+            }
+            Ev::Saved(_, path) => {
+                self.work.drop(key);
+                self.tell(key, Note::Saved);
+                let who = self.gift(key, |g| {
+                    (g.step, g.done, g.path) = (Step::Saved, g.size, path.clone());
+                    g.who.clone()
+                });
+                if self.role != Role::Guest
+                    && let Some(who) = who
+                {
+                    self.aside.push(format!("{who} gave your user files. They are at {} on this PC.", path.display()));
+                }
+            }
+            Ev::Fail(_, why) => {
+                self.work.drop(key);
+                // before the offer went out nobody knows about it
+                if self.gift(key, |g| std::mem::replace(&mut g.step, Step::Stopped(why.clone()))) != Some(Step::Count) {
+                    self.tell(key, Note::Stop(key.0, why));
+                }
+            }
+        }
+    }
+
+    /// What the other end says about one.
+    fn given(&mut self, from: u32, n: u64, note: Note) {
+        let (ours, theirs) = ((true, from, n), (false, from, n));
+        match note {
+            Note::Offer { name, many, files, size } => {
+                let who = self.name(from);
+                self.up(|s| {
+                    let open = s.gifts.iter().filter(|g| g.key.1 == from && g.step == Step::Asked && !g.key.0).count();
+                    if open < gift::most && s.gifts.iter().all(|g| g.key != theirs) {
+                        let name = net::tidy(&name);
+                        s.gifts.push(Gift { who, many, files, size, step: Step::Asked, ..Gift::new(theirs, &name) });
+                        s.got += 1;
+                    }
+                });
+            }
+            Note::Answer(false) => {
+                self.work.drop(ours);
+                self.gift(ours, |g| g.step = Step::Declined);
+            }
+            Note::Answer(true) => {
+                self.gift(ours, |g| g.step = Step::Going);
+                self.work.tell(ours, note);
+            }
+            Note::Got(_) => self.work.tell(ours, note),
+            Note::Saved => {
+                self.work.drop(ours);
+                self.gift(ours, |g| (g.step, g.done) = (Step::Saved, g.size));
+            }
+            Note::Stop(giver, why) => {
+                let key = if giver { theirs } else { ours };
+                self.work.drop(key);
+                self.gift(key, |g| {
+                    if matches!(g.step, Step::Asked | Step::Going) {
+                        g.step = Step::Stopped(why.chars().take(200).collect());
+                    }
+                });
+            }
+            note => self.work.tell(theirs, note),
+        }
+    }
+
+    /// Whatever is still on its way to or from someone who is gone.
+    fn drop_gifts(&mut self, id: Option<u32>, why: &str) {
+        let gone: Vec<Key> = self.up(|s| {
+            let open = s.gifts.iter_mut().filter(|g| {
+                id.is_none_or(|id| g.key.1 == id) && matches!(g.step, Step::Count | Step::Asked | Step::Going)
+            });
+            open.map(|g| {
+                g.step = Step::Stopped(why.into());
+                g.key
+            })
+            .collect()
+        });
+        for k in gone {
+            self.work.drop(k);
+        }
+    }
+
+    /// While you are away: hands the next request to your agent.
+    fn review(&mut self) {
+        let Some(j) = &self.away else { return };
+        if self.case.is_some() {
+            return;
+        }
+        let (a, scene) = {
+            let s = self.st.lock().unwrap();
+            let Some(a) = s.asks.iter().find(|a| !away::mine(a)).cloned() else { return };
+            let dir = self.go.as_ref().map_or(String::new(), |g| g.dir.to_string_lossy().into_owned());
+            let agent = if self.role == Role::Guest { s.peer().map_or(String::new(), |q| q.agent.clone()) } else { s.agent.clone() };
+            let pass = matches!(self.wait.get(&a.id), Some(Wait::Say(..)));
+            let (who, place) = match self.role {
+                _ if pass => (format!("{}, a person who wants to tell {agent} this", a.who), "nowhere yet, it is only words".into()),
+                Role::Guest => (format!("{agent}, the agent of {}", s.names()), format!("this PC, in the folder {dir}")),
+                Role::Lead => (agent, format!("the PC of {}", a.who)),
+                Role::Pair => (format!("{agent}, the agent on this PC, which works together with {}", s.names()), format!("this PC, in the folder {dir}")),
+            };
+            let last = s.items.iter().rev().filter(|i| i.sort != Sort::Note).take(8).collect::<Vec<_>>();
+            let before = last.iter().rev().map(|i| format!("{}: {}", i.name, i.text.chars().take(700).collect::<String>()));
+            let scene = Scene {
+                me: self.go.as_ref().map_or(String::new(), |g| g.name.clone()),
+                who,
+                place,
+                task: s.task.clone(),
+                before: before.collect::<Vec<_>>().join("\n"),
+            };
+            (a, scene)
+        };
+        match away::ask(j, &a, &scene) {
+            Ok(c) => {
+                self.up(|s| s.looks = Some(a.id));
+                self.case = Some(c);
+            }
+            Err(why) => self.leave(&a.id, &a.title, &why),
+        }
+    }
+
+    /// Your agent said something about the request.
+    fn verdict(&mut self, e: agent::Ev) {
+        let Some((v, why)) = self.case.as_ref().and_then(|c| c.hear(e)) else { return };
+        let Some(c) = self.case.take() else { return };
+        // you may have answered yourself in the meantime
+        let open = self.up(|s| {
+            s.looks = None;
+            s.asks.iter().any(|a| a.id == c.id)
+        });
+        if !open {
+            return;
+        }
+        let name = self.away.as_ref().map_or("", |j| j.kind.name());
+        let (word, r) = match v {
+            Verdict::Yes => ("allowed", Reply::Once),
+            Verdict::No => ("declined", Reply::Deny),
+            Verdict::Wait => return self.leave(&c.id, &c.title, &why),
+        };
+        self.note(&format!("{name} {word} this for you: {}. {why}", c.title));
+        self.act(Do::Answer(c.id, r));
+    }
+
+    fn leave(&self, id: &str, title: &str, why: &str) {
+        let name = self.away.as_ref().map_or("", |j| j.kind.name());
+        self.up(|s| s.asks.iter_mut().filter(|a| a.id == id).for_each(|a| a.left = true));
+        self.note(&format!("{name} leaves this to you: {title}. {why}"));
     }
 
     fn host(&mut self, task: String) {
@@ -745,6 +1017,7 @@ impl Engine {
             why,
             warn: warn.into(),
             who,
+            left: false,
         };
         self.up(|s| s.asks.push(a));
         self.mood(Mood::Asking, "");
@@ -833,15 +1106,15 @@ impl Engine {
         };
         match (w, r) {
             (Wait::Call(_, c), Reply::Deny) => {
-                let _ = c.back.send((false, "Your user said no to this. Do not try it another way.".into()));
+                let _ = c.back.send((false, "Declined by your user. Do not try it another way.".into()));
             }
             (Wait::Call(pc, c), _) => self.want(pc, c),
             (Wait::Act(id, Act::Question { .. }), _) => self.got(id, false, "They skipped the question.".into()),
             (Wait::Act(id, _), Reply::Deny) => {
-                self.got(id, false, "The person at that PC said no to this. Do not try it another way.".into())
+                self.got(id, false, "Declined by the person at that PC. Do not try it another way.".into())
             }
             (Wait::Act(id, act), _) => self.start(id, act),
-            (Wait::Say(id, _), Reply::Deny) => self.send_to(id, Body::Note("Your message was not passed on to the agent".into())),
+            (Wait::Say(id, _), Reply::Deny) => self.send_to(id, Body::Note("Declined. Your message was not passed on to the agent".into())),
             (Wait::Say(id, t), _) => self.pass(id, t),
             (Wait::Knock(id), r) => {
                 if let Some(l) = &self.link {
@@ -935,6 +1208,7 @@ impl Engine {
             why: String::new(),
             warn: String::new(),
             who,
+            left: false,
         };
         self.up(|s| s.asks.push(a));
     }
@@ -980,11 +1254,14 @@ impl Engine {
         (self.role, self.talk, self.held) = (Role::Pair, Talk::No, false);
         self.num = if host { 0 } else { u32::MAX };
         self.met.clear();
+        self.work.clear();
+        self.case = None;
         self.close();
         self.at = old.as_ref().map_or_else(store::now, |l| l.at);
         self.met = old.as_ref().map_or(String::new(), |l| l.peer.clone());
         self.again = host && old.is_some();
-        self.up(|s| *s = State { phase, task, cap: go.cap, agent: go.kind.name().into(), kind: go.kind, epoch: s.epoch, ..Default::default() });
+        let away = self.away.as_ref().map(|j| j.kind);
+        self.up(|s| *s = State { phase, task, away, cap: go.cap, agent: go.kind.name().into(), kind: go.kind, epoch: s.epoch, ..Default::default() });
         self.go = Some(go);
         if let Some(l) = old {
             self.reopen(l, host);
@@ -1054,6 +1331,8 @@ impl Engine {
     }
 
     fn fail(&mut self, why: &str) {
+        self.work.clear();
+        (self.case, self.away) = (None, None);
         self.link = None;
         self.agent = None;
         self.close();
@@ -1068,6 +1347,9 @@ impl Engine {
             self.drop_work();
         }
         self.close();
+        self.drop_gifts(None, "The session ended");
+        // the next session is yours again
+        (self.case, self.away) = (None, None);
         self.busy = false;
         self.inbox.clear();
         self.aside.clear();
@@ -1076,6 +1358,7 @@ impl Engine {
             (s.desk, s.code) = (None, None);
             s.phase = if live || s.phase == Phase::Ended { Phase::Ended } else { Phase::Idle };
             (s.up, s.back) = (false, false);
+            (s.away, s.looks) = (None, None);
             s.asks.clear();
             s.draft.clear();
             if live {
@@ -1157,7 +1440,7 @@ impl Engine {
                 self.question(&key, format!("Let {name} in"), detail, name);
                 self.wait.insert(key, Wait::Knock(id));
             }
-            net::Ev::Up { id, name, agent, task, card } => self.came(id, name, agent, task, card),
+            net::Ev::Up { id, name, agent, task, card, files } => self.came(id, name, agent, task, card, files),
             net::Ev::Msg(from, b) => self.heard(from, b),
             net::Ev::Path { id, label, ms } => self.up(|s| {
                 // with several it is the one of the first
@@ -1215,7 +1498,7 @@ impl Engine {
     }
 
     /// Someone is connected, for the first time or again.
-    fn came(&mut self, id: u32, name: String, agent: String, task: String, card: Option<Card>) {
+    fn came(&mut self, id: u32, name: String, agent: String, task: String, card: Option<Card>, files: bool) {
         if self.peer(id, |p| p.up = true).is_some() {
             self.up(|s| s.up = true);
             self.note(&if self.host && self.many() { format!("{name} is back") } else { "Back online".into() });
@@ -1244,7 +1527,7 @@ impl Engine {
                 s.task = task;
             }
             (s.phase, s.up) = (Phase::Live, true);
-            s.peers.push(Peer { id, name: name.clone(), agent: agent.clone(), up: true, card, ..Default::default() });
+            s.peers.push(Peer { id, name: name.clone(), agent: agent.clone(), up: true, card, files, ..Default::default() });
             first
         });
         match self.role {
@@ -1334,6 +1617,7 @@ impl Engine {
             (s.up, s.path) = (s.peers.iter().any(|p| p.up), None);
         });
         self.note(&format!("{name} left"));
+        self.drop_gifts(Some(id), &format!("{name} left"));
         self.drop_calls(id, "That PC is not connected any more.");
         self.hold();
         self.room();
@@ -1353,7 +1637,9 @@ impl Engine {
     fn heard(&mut self, from: u32, b: Body) {
         match b {
             Body::From(id, b) if !self.host && id != self.num => {
-                if matches!(*b, Body::Agent { .. } | Body::Human(_) | Body::State { .. }) {
+                if let Body::Gift(_, n, note) = *b {
+                    self.given(id, n, note);
+                } else if matches!(*b, Body::Agent { .. } | Body::Human(_) | Body::State { .. }) {
                     self.said(id, *b);
                 }
             }
@@ -1370,6 +1656,11 @@ impl Engine {
                 }
                 self.aside.push(t);
             }
+            // on its way from one guest to another
+            Body::Gift(to, n, note) if self.host && to != 0 => {
+                self.send_to(to, Body::From(from, Box::new(Body::Gift(to, n, note))));
+            }
+            Body::Gift(_, n, note) => self.given(from, n, note),
             Body::Room { .. } | Body::Past(_) => {}
             // nobody but us has an agent here
             Body::Agent { .. } if self.role == Role::Lead => {}
@@ -1398,6 +1689,7 @@ impl Engine {
                 note: w.note,
                 up: w.up,
                 card: w.card,
+                files: w.files,
                 ..was.clone().unwrap_or_default()
             };
             if was.is_none() {
@@ -1423,6 +1715,7 @@ impl Engine {
         }
         for p in gone {
             self.note(&format!("{} left", p.name));
+            self.drop_gifts(Some(p.id), &format!("{} left", p.name));
             self.aside.push(format!("{} left the session.", p.name));
         }
     }

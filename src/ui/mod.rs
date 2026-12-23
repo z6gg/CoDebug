@@ -4,6 +4,7 @@ mod code;
 mod far;
 mod files;
 mod friends;
+mod gifts;
 mod glow;
 mod history;
 mod home;
@@ -68,6 +69,7 @@ pub enum Relay {
 #[derive(Default)]
 struct Seen {
     asks: usize,
+    gifts: usize,
     mood: Mood,
     live: bool,
     said: usize,
@@ -176,6 +178,7 @@ pub struct App {
     models: Arc<Mutex<[Option<Vec<Model>>; 3]>>,
     looked: [bool; 3],
     asked_dir: Option<mpsc::Receiver<Option<PathBuf>>>,
+    giving: Option<mpsc::Receiver<Option<Vec<PathBuf>>>>,
     toast: Option<(String, f64)>,
     leaving: bool,
     styled: Option<f32>,
@@ -267,6 +270,7 @@ impl App {
             models: Default::default(),
             looked: [false; 3],
             asked_dir: None,
+            giving: None,
             toast: None,
             leaving: false,
             styled: None,
@@ -387,7 +391,9 @@ impl App {
             (l.calls.clone(), l.wishes.clone())
         };
         let new = Seen {
-            asks: st.asks.len(),
+            // while you are away only what is left to you counts
+            asks: st.asks.iter().filter(|a| st.away.is_none() || crate::away::mine(a)).count(),
+            gifts: st.gifts.iter().filter(|g| !g.key.0).count(),
             mood: st.mood,
             live: st.phase == Phase::Live,
             said: said.clone().count(),
@@ -433,6 +439,9 @@ impl App {
             if new.live && !was.live {
                 self.notify(ctx, &format!("{friend} is here"), "You are connected and can start.");
             }
+            if let Some(g) = st.gifts.iter().rfind(|g| !g.key.0).filter(|_| new.gifts > was.gifts) {
+                self.notify(ctx, &format!("{} wants to give you files", g.who), &g.name);
+            }
             if let Some(i) = said.next_back().filter(|_| new.said > was.said) {
                 self.notify(ctx, &i.name, &i.text);
             }
@@ -458,11 +467,15 @@ impl App {
         }
     }
 
-    /// A folder from any file manager, let go over the window.
-    fn dropped(&mut self, f: &Path, now: f64) {
+    /// From any file manager, let go over the window: a folder to work in, or files for the others.
+    fn dropped(&mut self, all: Vec<PathBuf>, now: f64) {
+        if self.live() {
+            return self.give(all, now);
+        }
+        let f = &all[0];
         let Some(dir) = (if f.is_dir() { Some(f) } else { f.parent() }) else { return };
         if self.core.state.lock().unwrap().phase != Phase::Idle {
-            return self.tell("The folder can't change during a session", now);
+            return self.tell("Wait until your friend is here", now);
         }
         if self.cfg.remote && self.visit.is_none() {
             return self.tell("Your agent works on their PC, so there is no folder to pick here", now);
@@ -478,11 +491,15 @@ impl App {
         if k > 0.0 {
             let paint = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("catch")));
             let r = ctx.viewport_rect();
+            let (pic, word) = match self.live() {
+                true => (ic::UPLOAD_SIMPLE, "Drop to give it to everyone in the session"),
+                false => (ic::FOLDER_OPEN, "Drop a folder to work in it"),
+            };
             paint.rect_filled(r, 0, p.bg.gamma_multiply(0.86 * k));
             paint.rect_stroke(r.shrink(18.0), 18, Stroke::new(2.0, p.you.gamma_multiply(k)), StrokeKind::Inside);
             let at = r.center();
-            paint.text(at - vec2(0.0, 26.0), Align2::CENTER_CENTER, ic::FOLDER_OPEN, reg(40.0), p.you.gamma_multiply(k));
-            paint.text(at + vec2(0.0, 18.0), Align2::CENTER_CENTER, "Drop a folder to work in it", med(16.0), p.text.gamma_multiply(k));
+            paint.text(at - vec2(0.0, 26.0), Align2::CENTER_CENTER, pic, reg(40.0), p.you.gamma_multiply(k));
+            paint.text(at + vec2(0.0, 18.0), Align2::CENTER_CENTER, word, med(16.0), p.text.gamma_multiply(k));
         }
     }
 
@@ -635,9 +652,11 @@ impl App {
             }
             self.asked_dir = None;
         }
-        if let Some(f) = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) {
-            self.dropped(&f, now);
+        let drop: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        if !drop.is_empty() {
+            self.dropped(drop, now);
         }
+        self.chosen(now);
         // the first look at a folder is the state "Changes" compares with
         if self.probe
             && self.local()

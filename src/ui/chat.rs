@@ -1,5 +1,6 @@
 //! Where the conversation is scrolled to. At its end it glides along with what comes in, and it only
 //! ever goes up: when something below gets smaller, the room stays empty until it is needed again.
+//! What opens below it, like a question from the agent, covers its end and does not push it up.
 
 use eframe::egui::{Rect, ScrollArea, Ui, Vec2, vec2};
 
@@ -15,6 +16,11 @@ pub struct Chat {
     stuck: bool,
     /// go there at once in the next frame
     hop: bool,
+    /// how much of the end is covered by what opened below, and since when nothing changed there
+    under: f32,
+    calm: f64,
+    tall: f32,
+    long: f32,
     /// what the scroll area adds around the words
     rim: f32,
     size: Vec2,
@@ -35,15 +41,16 @@ impl Chat {
 
         let mut area = ScrollArea::vertical().auto_shrink(false);
         let mut set = None;
-        if self.stuck && (self.end - self.off).abs() > 0.6 {
+        let end = (self.end - self.under).max(0.0);
+        if self.stuck && (end - self.off).abs() > 0.6 {
             if jump {
-                (self.off, self.speed) = (self.end, 0.0);
+                (self.off, self.speed) = (end, 0.0);
             } else {
                 // the frame before a start can be long ago
                 let most = if self.speed == 0.0 { 1.0 / 60.0 } else { 0.05 };
-                pull(&mut self.off, &mut self.speed, self.end, ctx.input(|i| i.stable_dt).min(most), 14.0);
-                if (self.end - self.off).abs() <= 0.6 {
-                    (self.off, self.speed) = (self.end, 0.0);
+                pull(&mut self.off, &mut self.speed, end, ctx.input(|i| i.stable_dt).min(most), 14.0);
+                if (end - self.off).abs() <= 0.6 {
+                    (self.off, self.speed) = (end, 0.0);
                 }
             }
             // on whole pixels, or the lines shake against each other
@@ -66,6 +73,17 @@ impl Chat {
         });
         self.rim = out.content_size.y - out.inner;
         self.end = (out.content_size.y - out.inner_rect.height()).max(0.0);
+        let now = ctx.input(|i| i.time);
+        let (less, more) = (self.tall - out.inner_rect.height(), out.inner - self.long);
+        (self.tall, self.long) = (out.inner_rect.height(), out.inner);
+        if new {
+            self.under = 0.0;
+        } else if less != 0.0 {
+            (self.under, self.calm) = ((self.under + less).max(0.0), now);
+        } else if more > 1.0 && now - self.calm > 0.6 {
+            // something new was said, that has to be seen
+            self.under = 0.0;
+        }
         let at = out.state.clamped_offset().y;
         let up = at < from - 0.5;
         if up {
@@ -73,10 +91,16 @@ impl Chat {
         } else if self.end - at < 1.0 {
             self.stuck = true;
         }
+        if up || self.end - at < 1.0 {
+            self.under = 0.0;
+        }
         if up || set.is_none() {
             (self.off, self.speed) = (at, 0.0);
+            // scrolled further down by hand
+            self.under = self.under.min((self.end - at).max(0.0));
         }
-        if self.stuck && (self.end - self.off).abs() > 0.6 {
+        let end = (self.end - self.under).max(0.0);
+        if self.stuck && (end - self.off).abs() > 0.6 {
             ctx.request_repaint();
             if new {
                 ctx.request_discard("the conversation opens at its end");

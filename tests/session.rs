@@ -7,7 +7,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use duobug::agent::{Access, Kind, Reply, What};
+use duobug::away::Judge;
 use duobug::core::{Core, Do, Go, Item, Mood, Phase, Sort, State, Talk};
+use duobug::gift::Step;
 use duobug::net::Opts;
 use duobug::pals::{self, List, Pals, Sent};
 use duobug::store::{Log, With};
@@ -393,4 +395,70 @@ async fn a_past_session_goes_on() {
     .await;
     // she was at work, so she goes on by herself
     until(&ann, "the next turn", |s| s.items.iter().any(|i| i.text.contains("claude is happy")).then_some(())).await;
+}
+
+/// While you are away your own agent answers what the other one asks for.
+#[tokio::test(flavor = "multi_thread")]
+async fn your_agent_answers_for_you() {
+    let opts = Opts { relay: false, ..Default::default() };
+    let rt = tokio::runtime::Handle::current();
+    let (ann, bob) = (Core::new(&rt, Arc::new(|| {}), opts, false), Core::new(&rt, Arc::new(|| {}), opts, false));
+    ann.act(Do::Away(Some(Judge { kind: Kind::Claude, exe: mock(), tune: Default::default() })));
+    ann.act(Do::Host(go(Kind::Codex, Access::Ask, "Ann"), "the port is closed".into()));
+    let code = loop {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        if let Some(c) = ann.state.lock().unwrap().code.clone() {
+            break c;
+        }
+    };
+    bob.act(Do::Join(go(Kind::Claude, Access::Read, "Bob"), code));
+    // bob's side answers by itself, and nobody touches ann's
+    let t = Instant::now();
+    loop {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let s = ann.state.lock().unwrap();
+        assert!(t.elapsed() < Duration::from_secs(60), "{:?} {:#?}", s.asks, s.items);
+        if s.items.iter().any(|i| i.text == "codex says allowed") {
+            assert!(s.items.iter().any(|i| i.text.starts_with("Claude allowed this for you: Run a command. It fits the task.")));
+            break;
+        }
+    }
+    ann.act(Do::End);
+    until(&ann, "the end", |s| (s.phase == Phase::Ended && s.away.is_none()).then_some(())).await;
+}
+
+/// Files go both ways, and only after a yes.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_are_shared() {
+    let opts = Opts { relay: false, ..Default::default() };
+    let rt = tokio::runtime::Handle::current();
+    let (ann, bob) = (Core::new(&rt, Arc::new(|| {}), opts, false), Core::new(&rt, Arc::new(|| {}), opts, false));
+    ann.act(Do::Host(go(Kind::Claude, Access::Ask, "Ann"), "the port is closed".into()));
+    let code = until(&ann, "invite", |s| s.code.clone()).await;
+    bob.act(Do::Join(go(Kind::Codex, Access::Ask, "Bob"), code));
+    let on = |s: &State| s.peers.first().is_some_and(|p| p.up && p.files).then_some(());
+    tokio::join!(until(&ann, "bob", on), until(&bob, "ann", on));
+
+    let tag = std::process::id();
+    let dir = std::env::temp_dir().join(format!("duobug-give-{tag}"));
+    std::fs::create_dir_all(dir.join("deep")).unwrap();
+    // more than what is on its way at once
+    let big: Vec<u8> = (0..3_000_000u32).map(|n| (n % 251) as u8).collect();
+    std::fs::write(dir.join("big.bin"), &big).unwrap();
+    std::fs::write(dir.join("deep").join("note.txt"), "hi").unwrap();
+
+    ann.act(Do::Give(vec![dir.clone()]));
+    let g = until(&bob, "an offer", |s| s.gifts.first().cloned()).await;
+    assert_eq!((g.files, g.size, g.who.as_str(), &g.step), (2, 3_000_002, "Ann", &Step::Asked));
+    bob.act(Do::Take(g.key, false));
+    until(&ann, "the no", |s| (s.gifts[0].step == Step::Declined).then_some(())).await;
+
+    bob.act(Do::Give(vec![dir.clone()]));
+    let g = until(&ann, "an offer", |s| s.gifts.iter().find(|g| !g.key.0).cloned()).await;
+    ann.act(Do::Take(g.key, true));
+    let to = until(&ann, "the files", |s| s.gifts.iter().find(|g| g.step == Step::Saved).map(|g| g.path.clone())).await;
+    until(&bob, "the news", |s| s.gifts.iter().any(|g| g.key.0 && g.step == Step::Saved).then_some(())).await;
+    assert!(std::fs::read(to.join("big.bin")).unwrap() == big);
+    assert_eq!(std::fs::read(to.join("deep").join("note.txt")).unwrap(), b"hi");
+    let _ = (std::fs::remove_dir_all(to), std::fs::remove_dir_all(dir));
 }

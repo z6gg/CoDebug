@@ -210,7 +210,7 @@ impl App {
     }
 
     pub fn access_menu(&mut self, ui: &mut Ui, p: &Pal) {
-        let c = mode::button(ui, p, self.cfg.access, access[self.cfg.access as usize].1);
+        let c = self.may_button(ui, p, self.cfg.access, access[self.cfg.access as usize].1);
         menu(ui, &c, |ui| {
             for one in access {
                 if mode::choice(ui, p, 480.0, one, one.0 == self.cfg.access) {
@@ -218,6 +218,7 @@ impl App {
                     self.core.act(Do::Access(one.0));
                 }
             }
+            self.away_choice(ui, p, 480.0, self.cfg.access);
         });
     }
 

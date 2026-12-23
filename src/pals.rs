@@ -849,7 +849,7 @@ impl Desk {
                     self.open.remove(&code);
                     self.up(|l| {
                         l.sent.insert(id.into(), Sent::No);
-                        l.news.push(format!("{name} can't join right now"));
+                        l.news.push(format!("{name} declined"));
                     });
                 }
             }

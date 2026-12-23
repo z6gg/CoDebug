@@ -17,6 +17,7 @@ use tokio::time::timeout;
 
 use crate::agent::Access;
 use crate::core::{Mood, Talk};
+use crate::gift;
 use crate::pals::Card;
 use crate::remote::Act;
 
@@ -57,6 +58,9 @@ pub struct Who {
     pub mood: Mood,
     pub note: String,
     pub card: Option<Card>,
+    /// can be given files, since 2.2
+    #[serde(default)]
+    pub files: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -106,6 +110,8 @@ pub enum Body {
         access: Option<Access>,
         talk: Option<Talk>,
     },
+    /// files for whoever has this number. Only for those who said they know what it is
+    Gift(u32, u64, gift::Note),
 }
 
 #[derive(Debug)]
@@ -128,6 +134,7 @@ pub enum Ev {
         agent: String,
         task: String,
         card: Option<Card>,
+        files: bool,
     },
     Msg(u32, Body),
     Path {
@@ -186,7 +193,7 @@ impl Desk {
     }
 }
 
-fn fresh() -> [u8; 16] {
+pub fn fresh() -> [u8; 16] {
     let mut key = [0u8; 16];
     key.copy_from_slice(&SecretKey::generate().to_bytes()[..16]);
     key
@@ -390,6 +397,8 @@ struct Hello {
     agent: String,
     seen: u64,
     card: Option<Card>,
+    #[serde(default)]
+    files: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -400,6 +409,8 @@ enum Welcome {
         task: String,
         seen: u64,
         card: Option<Card>,
+        #[serde(default)]
+        files: bool,
     },
     No(String),
     /// a person has to say yes first
@@ -701,12 +712,13 @@ async fn seat(
             task: task.clone(),
             seen: carry.seen,
             card: me.card.clone(),
+            files: true,
         };
         if put(&mut g.s, &yes).await.is_err() {
             continue;
         }
         let _ =
-            ev.send(Ev::Up { id, name: tidy(&g.hi.name), agent: tidy_agent(&g.hi.agent), task: task.clone(), card: g.hi.card });
+            ev.send(Ev::Up { id, name: tidy(&g.hi.name), agent: tidy_agent(&g.hi.agent), task: task.clone(), card: g.hi.card, files: g.hi.files });
         if pump(id, &g.c, &mut g.s, g.r, &mut carry, &mut out, &ev).await == Quit::Over {
             return id;
         }
@@ -775,7 +787,7 @@ async fn serve(
                 }
                 Some(Cmd::Let(id, yes)) => match knocks.remove(&id) {
                     Some(g) if yes => (id, g),
-                    Some(g) => { tokio::spawn(refuse(g, "They did not let you in.")); continue }
+                    Some(g) => { tokio::spawn(refuse(g, "They declined.")); continue }
                     None => continue,
                 },
                 None => {
@@ -879,7 +891,7 @@ async fn visit(me: Me, code: String, o: Opts, mut out: UnboundedReceiver<Body>, 
     let (mut ever, mut tries) = (false, 0u32);
     loop {
         let hello =
-            Hello { v: version, key, name: me.name.clone(), agent: me.agent.clone(), seen: carry.seen, card: me.card.clone() };
+            Hello { v: version, key, name: me.name.clone(), agent: me.agent.clone(), seen: carry.seen, card: me.card.clone(), files: true };
         let dial = async {
             let first = timeout(Duration::from_secs(25), async {
                 let c = ep.connect(to.clone(), alpn).await.map_err(|e| e.to_string())?;
@@ -909,10 +921,10 @@ async fn visit(me: Me, code: String, o: Opts, mut out: UnboundedReceiver<Body>, 
             }
         };
         match got {
-            Ok((c, mut s, r, Welcome::Yes { name, agent, task, seen, card })) => {
+            Ok((c, mut s, r, Welcome::Yes { name, agent, task, seen, card, files })) => {
                 (ever, tries) = (true, 0);
                 carry.acked(seen);
-                let _ = ev.send(Ev::Up { id: 0, name: tidy(&name), agent: tidy_agent(&agent), task, card });
+                let _ = ev.send(Ev::Up { id: 0, name: tidy(&name), agent: tidy_agent(&agent), task, card, files });
                 if pump(0, &c, &mut s, r, &mut carry, &mut out, &ev).await == Quit::Over {
                     ep.close().await;
                     return Ok(());
