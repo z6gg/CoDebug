@@ -362,3 +362,42 @@ fn a_long_chat_is_quick() {
     assert!(h.query_by_label("Message 399").is_some() && h.query_by_label("Message 5").is_none());
     assert!(took[1] * 2 < took[0], "{took:?}");
 }
+
+/// Typing: the letters fade in quickly, and the caret glides after them.
+#[test]
+fn letters_fade_in_and_the_caret_glides() {
+    let dir = agents();
+    let cfg = Cfg { dir: dir.to_string_lossy().into(), ready: true, ..Default::default() };
+    let mut h: Win = Harness::builder()
+        .with_size([1180.0, 780.0])
+        .with_step_dt(1.0 / 60.0)
+        .allow_missing_glyphs()
+        .build_eframe(|cc| App::new(&cc.egui_ctx, cfg, false));
+    h.run_steps(90);
+    h.get_by_label("What to work on").focus();
+    h.run_steps(30);
+    // how much of the faintest letter can be seen, and where the caret is
+    let see = |h: &Win| {
+        let (mut ink, mut x) = (None, None);
+        for s in &h.output().shapes {
+            match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text == "mmmm" => {
+                    ink = t.galley.rows[0].visuals.mesh.vertices.iter().map(|v| v.color.a()).min();
+                }
+                egui::Shape::Rect(r) if r.round_to_pixels == Some(false) && r.rect.width() < 3.0 => x = Some(r.rect.left()),
+                _ => {}
+            }
+        }
+        (ink, x)
+    };
+    let start = see(&h).1.expect("no caret");
+    h.get_by_label("What to work on").type_text("mmmm");
+    let film: Vec<_> = (0..30).map(|_| (h.run_steps(1), see(&h)).1).collect();
+    let ink: Vec<u8> = film.iter().filter_map(|f| f.0).collect();
+    let x: Vec<f32> = film.iter().filter_map(|f| f.1).collect();
+    println!("{ink:?}\n{x:?}");
+    assert!(ink[0] < 60 && ink.windows(2).all(|w| w[0] <= w[1]) && ink[12..].iter().all(|a| *a == 255));
+    let end = *x.last().unwrap();
+    assert!(end > start + 20.0 && x.windows(2).all(|w| w[0] <= w[1] + 1.0));
+    assert!(x.iter().any(|x| *x > start + 3.0 && *x < end - 3.0) && x[20] > end - 1.0);
+}

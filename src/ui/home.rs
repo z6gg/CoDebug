@@ -2,6 +2,7 @@ use eframe::egui::{self, Align, Frame, Key, Label, Layout, RichText, ScrollArea,
 use egui_phosphor::regular as ic;
 
 use super::glow::Glow;
+use super::ink;
 use super::intro::soft;
 use super::mode;
 use super::motion::{arrive, grow, quiet, swap};
@@ -100,7 +101,7 @@ impl App {
         composer(ui, p, id, 1.0, |ui| {
             let e = edit(TextEdit::multiline(&mut self.cfg.task), p, "");
             let e = e.frame(Frame::NONE.inner_margin(egui::Margin::symmetric(6, 6)));
-            let out = e.id(id).desired_rows(3).desired_width(f32::INFINITY).show(ui);
+            let out = ink::show(ui, p, e.id(id).desired_rows(3).desired_width(f32::INFINITY));
             ui.ctx().accesskit_node_builder(id, |b| b.set_label("What to work on"));
             if self.cfg.task.is_empty() {
                 self.idea(ui, p, out.galley_pos, &ideas);
@@ -283,7 +284,7 @@ impl App {
                         let look = if ok { Look::Main } else { Look::Plain };
                         let hit = btn_on(ui, p, look, "", word, ok && !busy && why.is_none()).clicked();
                         let e = edit(TextEdit::singleline(&mut self.code_in), p, "Paste the invite code they sent you");
-                        let r = ui.add(e.id(id).desired_width(f32::INFINITY));
+                        let r = ink::show(ui, p, e.id(id).desired_width(f32::INFINITY)).response.response;
                         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                         if hit || enter && ok && !busy && why.is_none() {
                             match code {

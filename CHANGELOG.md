@@ -13,6 +13,12 @@
 - **Short friend codes** that you can read out loud.
 - A menu for past sessions: right-click one to rename, pin, continue or delete it.
 - Drop a folder on the window from any file manager to work in it.
+- **Smoother writing.** The caret glides and fades instead of jumping and blinking, and letters fade in as you type.
+
+### Faster
+- Uses less than half the memory, and next to no processor time while you don't touch it.
+- Long chats stay smooth however long they get.
+- Looking for changed files no longer holds up the window.
 
 ### Fixed
 - Antigravity could not work on a friend's PC in Remote mode.

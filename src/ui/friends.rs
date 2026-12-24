@@ -9,6 +9,7 @@ use eframe::egui::{
 use egui_phosphor::regular as ic;
 
 use super::glow::ring;
+use super::ink;
 use super::motion::{arrive, flow, grow, hop, hop_from, remember};
 use super::parts::{Look, boxed, btn, btn_on, card, column, cut, edit, icon_btn, mix, say};
 use super::theme::{Pal, bold, hex, med, mono, reg};
@@ -299,7 +300,7 @@ impl App {
                     boxed(ui, p, id, |ui| {
                         ui.set_width(w - 26.0);
                         let e = edit(TextEdit::singleline(&mut self.pal_in), p, "Paste the code of a friend");
-                        ui.add(e.id(id).desired_width(f32::INFINITY))
+                        ink::show(ui, p, e.id(id).desired_width(f32::INFINITY)).response.response
                     })
                 });
                 let ok = pals::parse(&self.pal_in).is_some();

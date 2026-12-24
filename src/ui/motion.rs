@@ -112,7 +112,7 @@ pub fn tone(ctx: &Context, id: Id, to: Color32) -> Color32 {
     c
 }
 
-fn next(ctx: &Context, layer: LayerId) -> ShapeIdx {
+pub fn next(ctx: &Context, layer: LayerId) -> ShapeIdx {
     ctx.graphics(|g| g.get(layer).map_or(ShapeIdx(0), |l| l.next_idx()))
 }
 

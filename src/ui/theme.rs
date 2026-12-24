@@ -208,7 +208,8 @@ pub fn style(ctx: &egui::Context, p: &Pal) {
         v.hyperlink_color = p.friend;
         v.selection.bg_fill = p.friend.gamma_multiply(0.35);
         v.selection.stroke = Stroke::new(1.0, p.friend);
-        v.text_cursor.stroke = Stroke::new(1.5, p.text);
+        // `ink` draws its own
+        (v.text_cursor.stroke, v.text_cursor.blink) = (Stroke::NONE, false);
         let w = &mut v.widgets;
         for (x, fill, ink) in [
             (&mut w.noninteractive, p.panel, p.text),

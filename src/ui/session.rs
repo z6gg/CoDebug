@@ -4,6 +4,7 @@ use eframe::egui::{
 use egui_phosphor::regular as ic;
 
 use super::glow::ring;
+use super::ink;
 use super::intro::soft;
 use super::motion::{grow, hop, land, swap};
 use super::parts::{self, Look, btn, column, composer, icon_btn, nav, round, say, seg, shimmer};
@@ -443,7 +444,8 @@ impl App {
                 let newline = KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter);
                 let e = parts::edit(TextEdit::multiline(&mut self.words), p, &hint)
                     .frame(Frame::NONE.inner_margin(egui::Margin::symmetric(6, 6)));
-                let r = ui.add(e.id(id).desired_rows(1).desired_width(f32::INFINITY).return_key(newline));
+                let e = e.id(id).desired_rows(1).desired_width(f32::INFINITY).return_key(newline);
+                let r = ink::show(ui, p, e).response.response;
                 ui.data_mut(|d| d.insert_temp(tid, r.rect.height()));
                 go = r.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
             });

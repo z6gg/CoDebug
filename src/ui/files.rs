@@ -13,6 +13,7 @@ use eframe::egui::{
 };
 use egui_phosphor::regular as ic;
 
+use super::ink;
 use super::motion::{arrive, dialog, flow, grow, swap};
 use super::parts::{Look, btn, btn_on, context, cut, entry, field, icon_btn, mix, rule, say};
 use super::theme::{Pal, bold, mono, reg};
@@ -508,14 +509,14 @@ impl Files {
                             }
                         }
                     };
-                    let out = TextEdit::multiline(text)
+                    let e = TextEdit::multiline(text)
                         .id_salt(&cur)
                         .code_editor()
                         .frame(Frame::NONE)
                         .desired_width(f32::INFINITY)
                         .desired_rows(20)
-                        .layouter(&mut lay)
-                        .show(ui);
+                        .layouter(&mut lay);
+                    let out = ink::show(ui, p, e);
                     if out.response.response.changed() {
                         b.dirty = true;
                     }

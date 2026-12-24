@@ -8,6 +8,7 @@ use eframe::egui::{
 use egui_phosphor::regular as ic;
 
 use super::glow::{Glow, wheel};
+use super::ink;
 use super::motion::{down as below, flow, grow, hop, moved, remember, stretch, ticks};
 use super::text;
 use super::theme::{Pal, bold, med, mono, reg};
@@ -149,7 +150,7 @@ pub fn field(ui: &mut Ui, p: &Pal, id: &str, s: &mut String, hint: &str, w: f32)
     ui.allocate_ui_with_layout(vec2(w, 38.0), egui::Layout::top_down(egui::Align::LEFT), |ui| {
         boxed(ui, p, id, |ui| {
             ui.set_width(w - 26.0);
-            ui.add(edit(TextEdit::singleline(s), p, hint).id(id).desired_width(f32::INFINITY))
+            ink::show(ui, p, edit(TextEdit::singleline(s), p, hint).id(id).desired_width(f32::INFINITY)).response.response
         })
     })
     .inner

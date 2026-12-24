@@ -3,6 +3,7 @@
 use eframe::egui::{self, Align, Frame, Layout, RichText, ScrollArea, Stroke, TextEdit, Ui, vec2};
 use egui_phosphor::regular as ic;
 
+use super::ink;
 use super::motion::{arrive, grow};
 use super::parts::{Look, btn, btn_on, chip, column, composer, cut, edit, fits, menu, pick, say};
 use super::setup::{self, Card};
@@ -101,7 +102,7 @@ impl App {
         composer(ui, p, id, 1.0, |ui| {
             let e = edit(TextEdit::multiline(&mut self.cfg.errand), p, "");
             let e = e.frame(Frame::NONE.inner_margin(egui::Margin::symmetric(6, 6)));
-            let out = e.id(id).desired_rows(3).desired_width(f32::INFINITY).show(ui);
+            let out = ink::show(ui, p, e.id(id).desired_rows(3).desired_width(f32::INFINITY));
             ui.ctx().accesskit_node_builder(id, |b| b.set_label("What to do on their PC"));
             if self.cfg.errand.is_empty() {
                 self.idea(ui, p, out.galley_pos, &ideas);
