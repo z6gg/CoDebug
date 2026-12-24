@@ -7,6 +7,7 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use eframe::egui::{Color32, Event, Id, Mesh, Pos2, Rect, Sense, Shape, Ui, Vec2, pos2, vec2};
 
 use super::intro::{soft, tint};
+use super::motion::quiet;
 use super::parts::mix;
 use super::theme::Pal;
 
@@ -155,9 +156,7 @@ impl Glow {
         if !p.still {
             let aim = |to: bool, at: f32| (to as u8 as f32 - at).abs() > 0.01;
             let chase = over && mouse.is_some_and(|m| m.distance(f.mouse) > 0.5);
-            // it rests when nobody has touched the app for a while
-            let used: f64 = ui.data(|d| d.get_temp(Id::unique("touched"))).unwrap_or(0.0);
-            let awake = front && ui.input(|i| i.time) - used < 20.0;
+            let awake = front && !quiet(ui.ctx());
             if aim(on, f.focus) || aim(over, f.hover) || chase {
                 ui.ctx().request_repaint();
             } else if f.heat.max(f.warm) > 0.02 {

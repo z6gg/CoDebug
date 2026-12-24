@@ -4,7 +4,7 @@ use egui_phosphor::regular as ic;
 use super::glow::Glow;
 use super::intro::soft;
 use super::mode;
-use super::motion::{arrive, grow, swap};
+use super::motion::{arrive, grow, quiet, swap};
 use super::parts::{Look, btn, btn_on, card, chip, column, composer, edit, menu, pick, say, shimmer, title};
 use super::theme::{Pal, bold, med, mono, reg};
 use super::{App, Relay};
@@ -70,8 +70,9 @@ impl App {
         let every = 6.0;
         let t = if self.cfg.still { 1.0 } else { (ui.input(|i| i.time) - self.tab_at) as f32 };
         let (n, t) = ((t / every) as usize, t % every);
-        let come = if n == 0 { 1.0 } else { soft(t / 0.7) };
-        let go = soft((t - every + 0.5) / 0.5);
+        let quiet = quiet(ui.ctx());
+        let come = if n == 0 || quiet { 1.0 } else { soft(t / 0.7) };
+        let go = if quiet { 0.0 } else { soft((t - every + 0.5) / 0.5) };
         if !self.cfg.still && (come < 1.0 || go > 0.0) {
             ui.ctx().request_repaint();
         }

@@ -25,6 +25,12 @@ pub fn ticks(ctx: &Context, secs: f32) {
     ctx.request_repaint_after_secs(if front { secs } else { secs.max(0.1) });
 }
 
+/// Nobody has touched the app for a while, so what only decorates it can stop.
+pub fn quiet(ctx: &Context) -> bool {
+    let used: f64 = ctx.data(|d| d.get_temp(Id::unique("touched"))).unwrap_or(0.0);
+    ctx.input(|i| i.time) - used > 20.0
+}
+
 /// One spring for `dt` seconds, held back just enough that it never bounces.
 pub fn pull(at: &mut f32, speed: &mut f32, to: f32, dt: f32, stiff: f32) {
     // small steps, so it looks the same at any frame rate

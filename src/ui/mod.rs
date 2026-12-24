@@ -694,6 +694,11 @@ impl App {
             theme::style(ctx, &p);
             self.styled = Some(look);
         }
+        // each blink draws the whole window again
+        let blink = !motion::quiet(ctx);
+        if ctx.global_style().visuals.text_cursor.blink != blink {
+            ctx.all_styles_mut(|s| s.visuals.text_cursor.blink = blink);
+        }
         if let Some(rx) = &self.asked_dir
             && let Ok(d) = rx.try_recv()
         {
