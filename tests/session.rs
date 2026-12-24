@@ -239,7 +239,9 @@ async fn three_work_together() {
         tokio::join!(until(&ann, "ann done", solved), until(&bob, "bob done", solved), until(&cat, "cat done", solved));
     let names = |v: &[(String, String)]| v.iter().map(|m| m.0.clone()).collect::<Vec<_>>();
     assert_eq!(names(&a), ["Claude", "Codex (Bob)", "Antigravity (bob 2)", "Claude"], "{a:?}");
-    assert_eq!(names(&b), ["Claude", "Codex", "Antigravity (bob 2)", "Claude (Ann)"], "{b:?}");
+    // the first one can arrive before or after cat, and only with three is it said whose agent it is
+    assert!(["Claude", "Claude (Ann)"].contains(&b[0].0.as_str()), "{b:?}");
+    assert_eq!(names(&b)[1..], ["Codex", "Antigravity (bob 2)", "Claude (Ann)"], "{b:?}");
     assert_eq!(c.len(), 4, "{c:?}");
     assert_eq!((a[1].1.as_str(), a[2].1.as_str(), c[1].1.as_str()), ("to bob 2", "to you", "to you"));
 
