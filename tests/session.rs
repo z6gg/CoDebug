@@ -188,6 +188,16 @@ async fn remote(kind: Kind, lead: Access, guest: Access) {
     until(&ann, "hold", |s| s.held.then_some(())).await;
     bob.act(Do::Pause(false));
     until(&ann, "release", |s| (!s.held).then_some(())).await;
+    if sees {
+        let id = ann.state.lock().unwrap().peers[0].id;
+        ann.act(Do::Watch(Some(id)));
+        // a second one only comes when the first was taken
+        let f = until(&ann, "his screen", |s| s.frame.clone().filter(|f| f.0 > 1)).await;
+        let pic = data_encoding::BASE64.decode(f.1.as_bytes()).unwrap();
+        assert!(media::pixels(&pic).is_some());
+        until(&bob, "who watches", |s| s.viewer.as_ref().filter(|v| v.0 == "Ann").map(|_| ())).await;
+        ann.act(Do::Watch(None));
+    }
     bob.act(Do::End);
     until(&ann, "goodbye", |s| (s.phase == Phase::Ended).then_some(())).await;
     std::fs::remove_dir_all(dir).unwrap();

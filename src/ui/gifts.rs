@@ -137,7 +137,7 @@ impl App {
         let both: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(180.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            ui.add_space(((ui.available_width() - both) / 2.0 - 6.0).max(0.0));
+            ui.add_space(((ui.available_width() - both) / 2.0).max(0.0));
             let files = btn(ui, p, Look::Plain, "", "Add files");
             let folder = btn(ui, p, Look::Plain, "", "Add folder");
             ui.data_mut(|d| d.insert_temp(id, folder.rect.right() - files.rect.left()));

@@ -1,8 +1,8 @@
 //! The chats of one session, as tabs above the conversation.
 
 use eframe::egui::{
-    self, Align, Align2, CursorIcon, Frame, Id, Key, Layout, ScrollArea, Sense, Stroke, Ui, WidgetInfo, accesskit::Role, pos2,
-    vec2,
+    self, Align, Align2, CursorIcon, Frame, Id, Key, Layout, ScrollArea, Sense, Stroke, Ui, UiBuilder, WidgetInfo,
+    accesskit::Role, pos2, vec2,
 };
 use egui_phosphor::regular as ic;
 
@@ -117,27 +117,27 @@ impl App {
             ui.memory_mut(|m| m.request_focus(Id::unique("words")));
         }
         let mut hit = (None, None);
-        ui.allocate_ui_with_layout(vec2(ui.available_width(), 32.0), Layout::right_to_left(Align::Center), |ui| {
-            if live && icon_btn(ui, p, ic::NOTE_PENCIL, "New chat").clicked() {
-                let old: Vec<String> = {
-                    let s = self.core.state.lock().unwrap();
-                    s.peers.iter().filter(|q| q.up && !q.new).map(|q| q.name.clone()).collect()
-                };
-                if old.is_empty() {
-                    self.opening = Some(all.len());
-                    self.core.act(Do::Open);
-                } else {
-                    let now = ui.input(|i| i.time);
-                    self.tell(&format!("{} needs the newest Duobug for more than one chat", old.join(" and ")), now);
-                }
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+        let (tabs, new) = r.split_left_right_at_x(r.right() - 36.0);
+        let mut c = ui.new_child(UiBuilder::new().max_rect(new).layout(Layout::right_to_left(Align::Center)));
+        if live && icon_btn(&mut c, p, ic::NOTE_PENCIL, "New chat").clicked() {
+            let old: Vec<String> = {
+                let s = self.core.state.lock().unwrap();
+                s.peers.iter().filter(|q| q.up && !q.new).map(|q| q.name.clone()).collect()
+            };
+            if old.is_empty() {
+                self.opening = Some(all.len());
+                self.core.act(Do::Open);
+            } else {
+                let now = ui.input(|i| i.time);
+                self.tell(&format!("{} needs the newest Duobug for more than one chat", old.join(" and ")), now);
             }
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ScrollArea::horizontal().id_salt("chats").auto_shrink([false, true]).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        hit = strip(ui, p, &all, self.talk, live);
-                    });
-                });
+        }
+        let mut c = ui.new_child(UiBuilder::new().max_rect(tabs));
+        ScrollArea::horizontal().id_salt("chats").auto_shrink(false).show(&mut c, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                hit = strip(ui, p, &all, self.talk, live);
             });
         });
         if let Some(n) = hit.0 {

@@ -1403,7 +1403,7 @@ impl Engine {
             let _ = c.back.send((false, remote::no_screen.into()));
             return;
         }
-        if c.act.new() && self.peer(pc, |p| p.new) != Some(true) {
+        if c.act.late() && self.peer(pc, |p| p.new) != Some(true) {
             let _ = c.back.send((false, "That PC has an older Duobug, which can't copy files. Use the other file tools.".into()));
             return;
         }
@@ -1508,7 +1508,7 @@ impl Engine {
     }
 
     fn start(&mut self, id: u64, act: Act) {
-        if act.new() {
+        if act.late() {
             let last = matches!(act, Act::Put { end: true, .. });
             let _ = if last { self.open.remove(&pass_of(&act)) } else { self.open.insert(pass_of(&act)) };
         }

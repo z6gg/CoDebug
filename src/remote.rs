@@ -162,7 +162,7 @@ impl Act {
     }
 
     /// Older versions don't know it.
-    pub fn new(&self) -> bool {
+    pub fn late(&self) -> bool {
         matches!(self, Act::Take { .. } | Act::Put { .. })
     }
 

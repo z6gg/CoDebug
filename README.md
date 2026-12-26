@@ -66,8 +66,10 @@ See who is online and invite them with one click, without a code.
 
 There is more:
 
-- **Share files.** Drop files or folders into a session, and the others accept or decline them.
-- **Go on later.** Open a past session and press **Continue**. Your friend gets an invite as soon as they are online, and what doesn't need them works right away.
+- **Share files.** Drop files or folders into a session. The others accept or decline them, or let them all in.
+- **Several sessions, several chats.** Keep more than one session open, and more than one chat in each.
+- **Pictures and videos.** Paste them into the chat, and the agents see them too.
+- **Go on later.** Open a saved session and press **Continue**. Your friend gets an invite as soon as they are online, and what doesn't need them works right away.
 - **Leave the desk.** Your own agent can answer permission requests while you are away.
 - **Pick the model and the effort** in the text box, also in the middle of a session.
 - **Edit, create and rename files**, run commands and share their output.
@@ -125,7 +127,7 @@ Only one of you has an agent? Switch from **Together** to **Remote** at the top 
 2. Your friend enters the code, picks a folder and chooses what your agent may do: **look only**, **ask me each time** or **free access**.
 3. Both of you see every step, with its reason and its result. Your friend can hold or stop it at any time, and undo changes to files on the **Changes** page.
 
-On Windows, your friend can also turn on **It can use my screen, mouse and keyboard**. Your agent then sees the screen and can click and type, for windows and games that commands can't reach. It is off by default, asked again for every session, and can be turned off at any time.
+On Windows, your friend can also turn on **They can use my screen, mouse and keyboard**. Your agent then sees the screen and can click and type, for windows and games that commands can't reach. You can also watch the screen yourself and use it by hand. It is off by default, asked again for every session, and can be turned off at any time.
 
 You decide whether your agent asks you first too, and whether your friend can give it tasks: not at all, through you, or directly.
 
@@ -151,8 +153,9 @@ The relays are the public ones run by the [iroh](https://iroh.computer) project.
 
 - **Encrypted end to end.** The relay passes the data on, but can't read it.
 - **An invite works until its session ends.** Anyone who has the code can use it, so send it privately.
-- **Files need a yes.** Nothing a friend sends is saved before you accept it. It goes to your Downloads folder, marked as coming from someone else.
+- **Files need a yes**, unless you chose **Accept all** or gave free or full access. Then what a friend sends is saved right away. It goes to your Downloads folder, marked as coming from someone else.
 - **In Remote, the rules are enforced on the PC being worked on.** Files outside the folder, and files that can hold passwords, always ask first.
+- **Administrator.** On Windows Duobug asks to run as administrator, so what an agent does there, a friend's agent in Remote too, can change anything on that PC. You can turn it off in Settings.
 - **The screen is a wider door.** If you turn it on, the agent sees everything you have open, and a click can do things those rules don't cover. It can't click or type in Duobug's own window, so it can't approve itself.
 - **Friends only see** that Duobug is open and whether you are in a session. **Friends can reach you** in Settings turns that off.
 
@@ -194,6 +197,7 @@ It is all Rust. GitHub Actions builds and tests every push on Windows, Linux and
 | `src/agent.rs` | starts the agents and talks to them |
 | `src/remote.rs` | the work on a friend's PC, and its rules |
 | `src/screen.rs` | the screen, mouse and keyboard there |
+| `src/media.rs` | pictures and videos in the chat |
 | `src/away.rs` | your agent answering for you |
 | `src/gift.rs` | files shared in a session |
 | `src/update.rs` | new versions |

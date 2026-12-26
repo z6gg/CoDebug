@@ -4,6 +4,17 @@
 
 ### New
 - **Computer use in Remote.** Your agent can see your friend's screen and use the mouse and keyboard there, for what files and commands can't reach. It is off until your friend turns it on, and it can never press anything in Duobug itself. The PC being helped has to run Windows, and both of you need this version.
+- **Watch their screen, and use it yourself.** In Remote you can see your friend's screen live, make it larger, and click and type in it. It goes by the same rules as your agent, and your friend sees when someone watches.
+- **Several sessions at once.** Start another one while the first goes on. The arrow next to **Current session** lists the open ones, and they are first in the sidebar.
+- **Several chats in one session**, each with its own conversation and its own model. Right-click one to rename or delete it.
+- **Pictures and videos in the chat.** Paste them or press the paper clip. The agent sees them too, a video as a few pictures from it.
+- **Your agent works on both PCs in Remote.** It can read and change files on yours, and copy files between the two.
+- **Your friend can pick the model** of your agent in Remote, when they gave it free access.
+- **Accept files automatically, or be asked first.** The choice is in the Share files box. With free or full access they are accepted automatically until you pick something else.
+- **Runs as administrator** on Windows, so agents can install and change what needs it. Windows asks each time you start Duobug. You can turn it off in Settings. While it is on, Windows doesn't let you drop files on the window, so use the buttons.
+
+### Fixed
+- The buttons in the Share files box are in the middle.
 
 ## 2.2.0
 

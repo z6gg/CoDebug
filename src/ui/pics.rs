@@ -140,7 +140,11 @@ impl App {
         }
         for i in pics {
             self.read(move || {
-                media::paste(i.size()[0], i.size()[1], i.pixels().iter().flat_map(|c| c.to_srgba_unmultiplied()).collect())
+                media::paste(
+                    i.resolution()[0],
+                    i.resolution()[1],
+                    i.pixels().iter().flat_map(|c| c.to_srgba_unmultiplied()).collect(),
+                )
             });
         }
         // copied files are neither text nor a picture, so all we hear of them is the key
