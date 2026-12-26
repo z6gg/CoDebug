@@ -1,6 +1,6 @@
 #![windows_subsystem = "windows"]
 
-use duobug::{frame, remote, store, ui::App};
+use duobug::{desktop, frame, remote, store, ui::App};
 use eframe::egui::ViewportBuilder;
 
 /// We draw little, so the small graphics chip will do, and memory is taken in small pieces.
@@ -39,6 +39,11 @@ fn main() -> eframe::Result {
         remote::pipe();
         return Ok(());
     }
+    let cfg = store::load();
+    // not before the setup, so nobody is asked for this before they know what it is
+    if cfg!(windows) && cfg.ready && cfg.admin && !desktop::admin() && desktop::raise() {
+        return Ok(());
+    }
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default();
     let view = ViewportBuilder::default()
         .with_title("Duobug")
@@ -55,7 +60,7 @@ fn main() -> eframe::Result {
         opts,
         Box::new(|cc| {
             frame::polish(cc);
-            let mut app = App::new(&cc.egui_ctx, store::load(), true);
+            let mut app = App::new(&cc.egui_ctx, cfg, true);
             app.clear = clear(cc);
             Ok(Box::new(app))
         }),

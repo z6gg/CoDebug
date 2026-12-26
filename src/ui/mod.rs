@@ -17,14 +17,18 @@ mod model;
 mod motion;
 mod parts;
 mod pass;
+mod pics;
 mod run;
+mod seats;
 mod session;
 mod settings;
 mod setup;
 mod shell;
+mod talks;
 mod text;
 mod theme;
 mod tide;
+mod watch;
 mod wire;
 
 use std::cell::RefCell;
@@ -49,6 +53,7 @@ pub use intro::Intro;
 use intro::{glide, soft, span};
 use logo::{Duo, Logo};
 use parts::{Look, btn, ease, say};
+pub use pics::Clips;
 use theme::{Pal, bold, med, reg};
 
 #[derive(Clone, Copy, PartialEq, Debug, Hash)]
@@ -101,7 +106,26 @@ pub struct App {
     /// when the session was told to end
     ended: Option<Instant>,
     pub cfg: Cfg,
+    /// the session on screen, its number, and the others that are open
     pub core: Core,
+    id: u32,
+    last: u32,
+    pub seats: Vec<seats::Seat>,
+    /// which of its chats is open, the first one is the session itself
+    pub talk: u32,
+    /// a new chat was asked for when there were this many
+    opening: Option<usize>,
+    /// one that gets a new name or is about to be deleted
+    chat_deed: Option<(u32, String, bool)>,
+    /// pictures for the next message, and what was typed in the other chats
+    pub clips: Clips,
+    drafts: Vec<(u32, String, Clips)>,
+    adding: Option<mpsc::Receiver<Option<Vec<PathBuf>>>>,
+    pasted_at: f64,
+    pub watch: watch::Watch,
+    /// our friend knows what our agent can run on
+    offered: bool,
+    past_talk: (u64, u32),
     pub tab: Tab,
     pub status: Arc<Mutex<[Status; 3]>>,
     pub relay: Arc<Mutex<Relay>>,
@@ -215,6 +239,7 @@ impl App {
         let c = ctx.clone();
         let wake: Wake = Arc::new(move || c.request_repaint());
         let core = Core::new(rt.handle(), wake.clone(), Opts::default(), probe);
+        core.act(Do::Auto(cfg.take));
         let intro = match (cfg.ready, cfg.intro && probe) {
             (false, _) => Some(Intro::new(true)),
             (true, true) => Some(Intro::new(false)),
@@ -228,6 +253,19 @@ impl App {
             exit: None,
             ended: None,
             core,
+            id: 0,
+            last: 0,
+            seats: vec![],
+            talk: 0,
+            opening: None,
+            chat_deed: None,
+            clips: Default::default(),
+            drafts: vec![],
+            adding: None,
+            pasted_at: -9.0,
+            watch: Default::default(),
+            offered: false,
+            past_talk: (0, 0),
             tab: Tab::Session,
             status: Arc::new(Mutex::new([Status::Checking, Status::Checking, Status::Checking])),
             relay: Arc::new(Mutex::new(Relay::Checking)),
@@ -367,11 +405,16 @@ impl App {
         Some(d.file_name().unwrap_or(d.as_os_str()).to_string_lossy().into_owned())
     }
 
+    /// A friend's agent works here, or is about to.
+    fn lends(&self) -> bool {
+        self.cfg.remote && (self.visit.is_some() || self.guest())
+    }
+
     fn folder(&self) -> Option<PathBuf> {
         if self.whole() {
             return std::env::home_dir();
         }
-        let dir = if self.cfg.remote { &self.cfg.share } else { &self.cfg.dir };
+        let dir = if self.lends() { &self.cfg.share } else { &self.cfg.dir };
         let d = Path::new(dir);
         let mut there = self.there.borrow_mut();
         if !there.as_ref().is_some_and(|(k, t)| k == dir && t.elapsed() < Duration::from_secs(1)) {
@@ -421,9 +464,18 @@ impl App {
     }
 
     /// Tells about what is new while the app is not in front.
-    fn alert(&mut self, ctx: &egui::Context) {
+    fn alert(&mut self, ctx: &egui::Context, front: bool) {
         let shared = self.core.state.clone();
         let st = shared.lock().unwrap();
+        // what waits for you in any of its chats
+        let (mut asks, mut mood) = (st.asks.clone(), st.mood);
+        for (_, c) in &st.chats {
+            let k = c.state.lock().unwrap();
+            asks.extend(k.asks.iter().cloned());
+            if matches!(k.mood, Mood::NeedsYou | Mood::Limit | Mood::Failed) {
+                mood = k.mood;
+            }
+        }
         let mut said = st.items.iter().filter(|i| !i.mine && i.sort == Sort::Human);
         let (calls, wishes) = {
             let l = self.pals.list.lock().unwrap();
@@ -431,9 +483,9 @@ impl App {
         };
         let new = Seen {
             // while you are away only what is left to you counts
-            asks: st.asks.iter().filter(|a| st.away.is_none() || crate::away::mine(a)).count(),
+            asks: asks.iter().filter(|a| st.away.is_none() || crate::away::mine(a)).count(),
             gifts: st.gifts.iter().filter(|g| !g.key.0).count(),
-            mood: st.mood,
+            mood,
             live: st.phase == Phase::Live,
             said: said.clone().count(),
             calls: calls.len(),
@@ -449,7 +501,7 @@ impl App {
         let agent = st.peer().filter(|_| st.role == Role::Guest).map_or(&st.agent, |p| &p.agent);
         let changed = new.mood != was.mood;
         if self.cfg.need {
-            if let Some(a) = st.asks.last().filter(|_| new.asks > was.asks) {
+            if let Some(a) = asks.last().filter(|_| new.asks > was.asks) {
                 let head = match a.what {
                     What::Question => format!("{agent} has a question"),
                     _ if a.id.starts_with("knock") => format!("{} wants to join your session", a.who),
@@ -479,12 +531,13 @@ impl App {
                 self.notify(ctx, &format!("{friend} is here"), "You are connected and can start.");
             }
             if let Some(g) = st.gifts.iter().rfind(|g| !g.key.0).filter(|_| new.gifts > was.gifts) {
-                self.notify(ctx, &format!("{} wants to give you files", g.who), &g.name);
+                let word = if st.auto { "sends you files" } else { "wants to give you files" };
+                self.notify(ctx, &format!("{} {word}", g.who), &g.name);
             }
             if let Some(i) = said.next_back().filter(|_| new.said > was.said) {
                 self.notify(ctx, &i.name, &i.text);
             }
-            if let Some(c) = calls.last().filter(|_| new.calls > was.calls) {
+            if let Some(c) = calls.last().filter(|_| front && new.calls > was.calls) {
                 let word = if c.again { "wants to go on with a session" } else { "invites you" };
                 self.notify(
                     ctx,
@@ -492,14 +545,14 @@ impl App {
                     if c.task.is_empty() { "Open Duobug to answer." } else { &c.task },
                 );
             }
-            if let Some(w) = wishes.last().filter(|_| new.wishes > was.wishes) {
+            if let Some(w) = wishes.last().filter(|_| front && new.wishes > was.wishes) {
                 self.notify(ctx, &format!("{} wants to be friends", w.name), "Open Duobug to answer.");
             }
         }
     }
 
     fn set_folder(&mut self, d: String) {
-        if self.cfg.remote {
+        if self.lends() {
             self.cfg.share = d;
         } else {
             (self.cfg.dir, self.cfg.pc) = (d, false);
@@ -515,9 +568,6 @@ impl App {
         let Some(dir) = (if f.is_dir() { Some(f) } else { f.parent() }) else { return };
         if self.core.state.lock().unwrap().phase != Phase::Idle {
             return self.tell("Wait until your friend is here", now);
-        }
-        if self.cfg.remote && self.visit.is_none() {
-            return self.tell("Your agent works on their PC, so there is no folder to pick here", now);
         }
         self.set_folder(dir.to_string_lossy().into_owned());
         self.tell(&format!("Working in {}", dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy()), now);
@@ -592,7 +642,7 @@ impl App {
     }
 
     /// Keeps the friend list and the app in step.
-    fn friends(&mut self, ctx: &egui::Context, busy: bool, hosting: bool, now: f64) {
+    fn friends(&mut self, ctx: &egui::Context, busy: bool, now: f64) {
         if self.probe && self.reach != self.cfg.reach {
             self.reach = self.cfg.reach;
             self.shown = None;
@@ -608,6 +658,14 @@ impl App {
             self.pals.act(pals::Do::Me(me.0.clone(), busy));
             self.shown = Some(me);
         }
+        let news = std::mem::take(&mut self.pals.list.lock().unwrap().news);
+        if let Some(s) = news.last() {
+            self.tell(s, now);
+        }
+    }
+
+    /// Calls whoever this session still waits for.
+    fn invites(&mut self, hosting: bool) {
         if hosting && !self.picks.is_empty() {
             for id in std::mem::take(&mut self.picks) {
                 self.call_friend(&id);
@@ -639,10 +697,6 @@ impl App {
             self.asking = false;
         }
         self.hosting = hosting;
-        let news = std::mem::take(&mut self.pals.list.lock().unwrap().news);
-        if let Some(s) = news.last() {
-            self.tell(s, now);
-        }
     }
 
     fn take_snap(&self, dir: PathBuf) {
@@ -725,65 +779,10 @@ impl App {
                 self.take_snap(d);
             }
         }
-        self.base = match self.core.state.lock().unwrap().phase {
-            Phase::Idle => None,
-            _ => self.base.or(Some(self.whole())),
-        };
-        let shared = self.core.state.clone();
-        let st = shared.lock().unwrap();
-        while self.born.len() < st.items.len() {
-            self.born.push(now);
-        }
-        self.born.truncate(st.items.len());
-        if st.epoch != self.epoch {
-            self.epoch = st.epoch;
-            (self.sent, self.got) = (0, 0);
-            if self.probe
-                && st.role != Role::Lead
-                && !self.whole()
-                && let Some(d) = self.folder()
-            {
-                self.take_snap(d);
-            }
-        }
-        if st.sent > self.sent {
-            self.pulses.push((now, true));
-        }
-        if st.got > self.got {
-            self.pulses.push((now, false));
-        }
-        (self.sent, self.got) = (st.sent, st.got);
-        self.done_at = (st.phase == Phase::Live && st.mood == Mood::Solved).then(|| self.done_at.unwrap_or(now));
-        self.pulses.retain(|(t, _)| now - t < wire::flight);
-        let live = st.phase == Phase::Live;
-        if live != self.was_live {
-            self.was_live = live;
-            if live {
-                self.met_at = now;
-            }
-            self.reload = now + 0.6;
-            ctx.request_repaint_after_secs(0.7);
-        }
-        let due = self.logs.is_none() || self.reload > 0.0 && now > self.reload;
-        if due && self.probe && self.loading.is_none() {
-            self.reload = 0.0;
-            let ((tx, rx), wake) = (mpsc::channel(), self.wake.clone());
-            std::thread::spawn(move || {
-                let _ = tx.send(store::logs());
-                wake();
-            });
-            self.loading = Some(rx);
-        }
-        if let Some(new) = self.loading.as_ref().and_then(|r| r.try_recv().ok()) {
-            self.loading = None;
-            // a new one moves the others down, the one that is open stays open
-            let open = self.logs.iter().flatten().nth(self.log_at).map(|l| l.at);
-            self.log_at = new.iter().position(|l| Some(l.at) == open).unwrap_or(self.log_at);
-            self.logs = Some(new);
-        }
-        let (busy, hosting) = (!matches!(st.phase, Phase::Idle | Phase::Ended), st.desk.is_some());
-        drop(st);
-        self.friends(ctx, busy, hosting, now);
+        let mut busy = self.pulse(ctx, now);
+        self.behind(|a| busy |= a.pulse(ctx, now));
+        self.read_logs(now);
+        self.friends(ctx, busy, now);
 
         let limit = self.cfg.limit();
         // not while the number is still being typed
@@ -818,6 +817,93 @@ impl App {
         }
     }
 
+    /// Follows one session, on screen or not. Returns whether it is going on.
+    fn pulse(&mut self, ctx: &egui::Context, now: f64) -> bool {
+        self.base = match self.core.state.lock().unwrap().phase {
+            Phase::Idle => None,
+            _ => self.base.or(Some(self.whole())),
+        };
+        let gone = self.talk > 0 && self.core.state.lock().unwrap().chats.iter().all(|c| c.0 != self.talk);
+        if gone {
+            self.to_chat(0);
+        }
+        let (role, epoch) = {
+            let s = self.core.state.lock().unwrap();
+            (s.role, s.epoch)
+        };
+        if epoch != self.epoch {
+            self.epoch = epoch;
+            (self.sent, self.got) = (0, 0);
+            if self.probe
+                && role != Role::Lead
+                && !self.whole()
+                && let Some(d) = self.folder()
+            {
+                self.take_snap(d);
+            }
+        }
+        if role == Role::Lead && !self.offered {
+            let k = self.core.state.lock().unwrap().kind;
+            if let Some(all) = self.offers(k) {
+                self.core.act(Do::Models(all));
+                self.offered = true;
+            }
+        }
+        let main = self.core.state.clone();
+        let shared = self.line().state;
+        let st = shared.lock().unwrap();
+        while self.born.len() < st.items.len() {
+            self.born.push(now);
+        }
+        self.born.truncate(st.items.len());
+        if st.sent > self.sent {
+            self.pulses.push((now, true));
+        }
+        if st.got > self.got {
+            self.pulses.push((now, false));
+        }
+        (self.sent, self.got) = (st.sent, st.got);
+        // the chats have their own words, the rest is the same for the whole session
+        drop(st);
+        let st = main.lock().unwrap();
+        self.done_at = (st.phase == Phase::Live && st.mood == Mood::Solved).then(|| self.done_at.unwrap_or(now));
+        self.pulses.retain(|(t, _)| now - t < wire::flight);
+        let live = st.phase == Phase::Live;
+        if live != self.was_live {
+            self.was_live = live;
+            if live {
+                self.met_at = now;
+            }
+            self.reload = now + 0.6;
+            ctx.request_repaint_after_secs(0.7);
+        }
+        let (busy, hosting) = (!matches!(st.phase, Phase::Idle | Phase::Ended), st.desk.is_some());
+        drop(st);
+        self.offered &= busy;
+        self.invites(hosting);
+        busy
+    }
+
+    fn read_logs(&mut self, now: f64) {
+        let due = self.logs.is_none() || self.reload > 0.0 && now > self.reload;
+        if due && self.probe && self.loading.is_none() {
+            self.reload = 0.0;
+            let ((tx, rx), wake) = (mpsc::channel(), self.wake.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(store::logs());
+                wake();
+            });
+            self.loading = Some(rx);
+        }
+        if let Some(new) = self.loading.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.loading = None;
+            // a new one moves the others down, the one that is open stays open
+            let open = self.logs.iter().flatten().nth(self.log_at).map(|l| l.at);
+            self.log_at = new.iter().position(|l| Some(l.at) == open).unwrap_or(self.log_at);
+            self.logs = Some(new);
+        }
+    }
+
     /// Ends whatever runs, once.
     fn stop(&mut self) {
         if self.ended.is_none() {
@@ -825,6 +911,7 @@ impl App {
                 j.stop();
             }
             self.core.act(Do::End);
+            self.behind(|a| a.core.act(Do::End));
             self.pals.act(pals::Do::Quit);
             self.ended = Some(Instant::now());
         }
@@ -965,6 +1052,7 @@ impl App {
                 (self.leaving, self.restart) = (false, false);
             }
         }
+        self.chat_box(ctx, p, frame);
         self.past_box(ctx, p, frame, now);
         self.news_box(ctx, p);
         self.fresh_box(ctx, p);
@@ -1007,7 +1095,8 @@ impl App {
 impl eframe::App for App {
     /// Also runs while the window is minimized, when nothing is drawn.
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        self.alert(ctx);
+        self.alert(ctx, true);
+        self.behind(|a| a.alert(ctx, false));
     }
 
     /// Nothing, so the closing animation can uncover what is behind the window.
@@ -1103,6 +1192,7 @@ impl eframe::App for App {
         });
         self.popups(&ctx, &p, now);
         self.invite_box(&ctx, &p, now);
+        self.watch_box(&ctx, &p, now);
         self.callers(&ctx, &p, now);
         self.catch(&ctx, &p);
         motion::leftovers(&ctx, still);

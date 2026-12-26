@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::timeout;
 
-use crate::agent::Access;
+use crate::agent::{Access, Model, Tune};
 use crate::core::{Mood, Talk};
 use crate::gift;
 use crate::pals::Card;
@@ -96,9 +96,9 @@ pub enum Body {
         id: u64,
         ok: bool,
         text: String,
-        /// what the screen looks like, a jpeg in base64
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pic: Option<String>,
+        /// what the screen looks like, jpegs in base64
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pics: Vec<String>,
     },
     Part {
         id: u64,
@@ -115,9 +115,32 @@ pub enum Body {
         /// the agent may use the screen. Older versions never say so and are never asked to
         #[serde(default)]
         screen: Option<bool>,
+        /// said once by everyone who knows what is listed after `Gift`
+        #[serde(default)]
+        new: Option<bool>,
     },
     /// files for whoever has this number. Only for those who said they know what it is
     Gift(u32, u64, gift::Note),
+    // from here on only for those who said they are new enough, see `Rules`
+    /// another chat in the same session: its number and what it is about
+    Open(u32, String),
+    Shut(u32),
+    /// something that belongs to that chat
+    Chat(u32, Box<Body>),
+    /// what the chat turned out to be about
+    Title(String),
+    /// words with pictures, jpegs in base64, for the agent or for the people
+    Show {
+        text: String,
+        pics: Vec<String>,
+        agent: bool,
+    },
+    /// what the agent can run on and what it runs on now, for a friend who may pick
+    Models(Vec<Model>, Tune),
+    Tune(Tune),
+    /// the next picture of the screen, please. Or no more of them
+    Watch(bool),
+    Frame(String),
 }
 
 #[derive(Debug)]
@@ -169,6 +192,21 @@ pub struct Link {
 impl Link {
     pub fn send(&self, to: Option<u32>, b: Body) {
         let _ = self.tx.send(Cmd::Send(to, b));
+    }
+
+    /// A line for one of several chats, inside this one. It does not keep this one open.
+    pub fn branch(&self, n: u32) -> Self {
+        let (tx, mut rx) = unbounded_channel();
+        let out = self.tx.downgrade();
+        tokio::spawn(async move {
+            while let Some(c) = rx.recv().await {
+                let Some(out) = out.upgrade() else { break };
+                if let Cmd::Send(to, b) = c {
+                    let _ = out.send(Cmd::Send(to, Body::Chat(n, Box::new(b))));
+                }
+            }
+        });
+        Self { tx, desk: Default::default() }
     }
 
     /// The answer to a knock.
@@ -440,7 +478,8 @@ struct Carry {
 
 impl Carry {
     fn frame(&mut self, b: Body) -> Frame {
-        if matches!(b, Body::State { .. } | Body::Part { .. } | Body::Bye) {
+        let short = |b: &Body| matches!(b, Body::State { .. } | Body::Part { .. } | Body::Bye | Body::Frame(_));
+        if short(&b) || matches!(&b, Body::Chat(_, b) if short(b)) {
             return Frame { seq: 0, ack: self.seen, body: Some(b) };
         }
         self.last += 1;

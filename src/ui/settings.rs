@@ -7,6 +7,7 @@ use super::parts::{Look, btn, column, field, number, say, seg, switch, title, to
 use super::theme::{Pal, bold, med, reg};
 use crate::agent::{Status, kinds};
 use crate::core::Do;
+use crate::desktop;
 use crate::proc;
 use crate::update::{self, Step};
 
@@ -109,7 +110,21 @@ impl App {
                 number(ui, p, "More messages", &mut self.cfg.more, 84.0);
             });
         }
-        flip(ui, p, "Keep past sessions", "Saves them on this PC, so you can read them again", &mut self.cfg.keep);
+        flip(ui, p, "Keep sessions", "Saves them on this PC, so you can read them again", &mut self.cfg.keep);
+        let on = self.core.state.lock().unwrap().auto;
+        row(ui, p, "Files others send you", if on { "Saved in Downloads right away" } else { "Nothing is saved without your yes" }, |ui| {
+            if let Some(n) = seg(ui, p, "take-all", &["Accept all", "Ask me first"], !on as usize) {
+                self.set_take(n == 0);
+            }
+        });
+        if cfg!(windows) {
+            let hint = match (self.cfg.admin, desktop::admin()) {
+                (true, true) => "It is on. Files can't be dropped on the window then, the buttons for them still work",
+                (true, false) => "From the next start. Windows asks you each time, and agents can then change anything",
+                _ => "Agents can then install programs and change anything on this PC",
+            };
+            flip(ui, p, "Run as administrator", hint, &mut self.cfg.admin);
+        }
 
         head(ui, p, "Version");
         let step = self.fresh.lock().unwrap().clone();

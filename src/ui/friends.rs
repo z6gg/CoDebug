@@ -459,12 +459,8 @@ impl App {
 
     fn follow(&mut self, c: &Call, now: f64) {
         let old = self.same(c);
-        let phase = self.core.state.lock().unwrap().phase.clone();
-        match phase {
-            Phase::Idle => {}
-            Phase::Ended => self.core.act(Do::Reset),
-            _ => return self.tell("End this session first", now),
-        }
+        // whatever is on screen goes on behind it
+        self.another(now);
         self.pals.act(pals::Do::Reply(c.code.clone(), true));
         if c.again {
             return match old {

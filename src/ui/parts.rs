@@ -611,7 +611,10 @@ fn human(ui: &mut Ui, p: &Pal, i: &Item) {
     // words for an agent carry its tile and only an outline, words for a person are filled
     let tile = if i.to.is_some() { 30.0 } else { 0.0 };
     let max = all * 0.8 - 32.0 - tile;
-    let w = text::width(ui, p, &i.text, max).max(if i.mine { 0.0 } else { name.min(max) });
+    let mut w = text::width(ui, p, &i.text, max).max(if i.mine { 0.0 } else { name.min(max) });
+    if !i.pics.is_empty() {
+        w = w.max(super::pics::wide(i.pics.len(), max));
+    }
     let mut f = Frame::new().corner_radius(18).inner_margin(egui::Margin::symmetric(16, 10));
     let look = i.to.as_ref().map(|(ours, _)| if *ours { (p.you_dim, p.you) } else { (p.friend_dim, p.friend) });
     f = match look {
@@ -636,7 +639,13 @@ fn human(ui: &mut Ui, p: &Pal, i: &Item) {
                 if !i.mine {
                     ui.label(RichText::new(&i.name).font(med(12.5)).color(p.friend));
                 }
-                text::body(ui, p, &i.text);
+                if !i.text.is_empty() {
+                    text::body(ui, p, &i.text);
+                }
+                if !i.pics.is_empty() {
+                    ui.add_space(4.0);
+                    super::pics::tiles(ui, p, &i.pics);
+                }
             });
         });
         copy(ui, p, i, res.response.rect);

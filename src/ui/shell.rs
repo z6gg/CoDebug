@@ -166,7 +166,7 @@ impl App {
             Tab::Files => "Files".into(),
             Tab::Changes => "Changes".into(),
             Tab::Run => "Run".into(),
-            Tab::History => self.logs.iter().flatten().nth(self.log_at).map_or("Past session".into(), |l| l.title().to_owned()),
+            Tab::History => self.logs.iter().flatten().nth(self.log_at).map_or("Saved session".into(), |l| l.title().to_owned()),
             Tab::Friends => "Friends".into(),
             Tab::Settings => "Settings".into(),
         };
@@ -268,11 +268,13 @@ impl App {
             let on = self.tab == Tab::Session;
             let under = ui.painter().add(Shape::Noop);
             let mut open: Option<Rect> = None;
-            let (_, res) = nav_row(ui, p, icon, name, "", on, self.seen.stuck() && !on);
+            let going = self.open();
+            let (_, res) = nav_row(ui, p, icon, name, "", on, going.is_empty() && self.seen.stuck() && !on);
             let r = res.rect;
             if res.clicked() {
                 self.go_to(Tab::Session, now);
             }
+            self.seat_menu(ui, p, r, &going, now);
             open = open.or(on.then_some(r));
             let (there, new) = {
                 let l = self.pals.list.lock().unwrap();
@@ -316,18 +318,27 @@ impl App {
             ui.painter().set(under, egui::epaint::RectShape::filled(mark, 9, p.raised.gamma_multiply(seen)));
             ui.add_space(18.0);
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
-            ui.painter().text(pos2(r.left() + 11.0, r.center().y), Align2::LEFT_CENTER, "Past sessions", med(12.5), p.faint);
+            ui.painter().text(pos2(r.left() + 11.0, r.center().y), Align2::LEFT_CENTER, "Sessions", med(12.5), p.faint);
             let (mut hit, mut deed) = (None, None);
-            let free = !self.live();
+            let mut seat = None;
             ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 let logs = self.logs.as_deref().unwrap_or_default();
-                if logs.is_empty() {
+                for o in &going {
+                    ui.push_id(("open", o.id), |ui| {
+                        let on = o.seat.is_none() && self.tab == Tab::Session;
+                        let res = nav(ui, p, "", &o.name, if o.stuck { "" } else { "open" }, on, o.stuck);
+                        if res.on_hover_text(&o.who).clicked() {
+                            seat = Some(o.seat);
+                        }
+                    });
+                }
+                if logs.is_empty() && going.is_empty() {
                     ui.horizontal(|ui| {
                         ui.add_space(11.0);
                         say(ui, "None yet", reg(13.0), p.faint);
                     });
                 }
-                for (n, l) in logs.iter().enumerate() {
+                for (n, l) in logs.iter().enumerate().filter(|(_, l)| going.iter().all(|o| o.at != l.at)) {
                     let on = self.tab == Tab::History && self.log_at == n;
                     let k = hop_from(ui.ctx(), Id::unique(("log", l.at)), 0.0, 1.0, 0.45, p.still);
                     ui.push_id(l.at, |ui| {
@@ -338,10 +349,15 @@ impl App {
                         if res.clicked() {
                             hit = Some(n);
                         }
-                        context(&res, |ui| deed = history::deeds(ui, p, l, free).map(|d| (n, d)).or(deed));
+                        context(&res, |ui| deed = history::deeds(ui, p, l).map(|d| (n, d)).or(deed));
                     });
                 }
             });
+            match seat {
+                Some(Some(n)) => self.sit(n, now),
+                Some(None) => self.go_to(Tab::Session, now),
+                None => {}
+            }
             if let Some(n) = hit {
                 self.log_at = n;
                 (self.tab, self.tab_at) = (Tab::History, now);

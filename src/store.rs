@@ -28,6 +28,10 @@ pub struct Cfg {
     /// and when a friend's agent works here: in which folder, and what it may do
     pub share: String,
     pub guest: Access,
+    /// files from others are saved without asking, or follow the access when not picked
+    pub take: Option<bool>,
+    /// Duobug starts as administrator
+    pub admin: bool,
     /// how many messages the agents may send before they check with you, unless `endless`
     pub cap: u32,
     pub endless: bool,
@@ -82,6 +86,8 @@ impl Default for Cfg {
             talk: Talk::Check,
             share: String::new(),
             guest: Access::Ask,
+            take: None,
+            admin: true,
             cap: 40,
             endless: false,
             more: 20,
@@ -132,6 +138,18 @@ pub struct Log {
     pub kind: Option<Kind>,
     pub dir: String,
     pub with: Vec<With>,
+    /// the other chats in it, and what the first one is called
+    pub chats: Vec<Talked>,
+    pub title: String,
+}
+
+/// One of several chats in a session.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Talked {
+    pub id: u32,
+    pub title: String,
+    pub items: Vec<Item>,
 }
 
 /// Someone who was in a session: their friend id if we know it, and their agent.
@@ -178,11 +196,16 @@ impl Log {
 
     pub fn markdown(&self) -> String {
         let mut s = format!("# {}\n\nWith {}\n", self.title(), self.peer);
-        for i in &self.items {
-            if !i.text.is_empty() {
+        let mut put = |all: &[Item]| {
+            for i in all.iter().filter(|i| !i.text.is_empty()) {
                 let to = i.to.as_ref().map_or(String::new(), |t| format!(" to {}", t.1));
                 s += &format!("\n**{}{to}**\n\n{}\n", i.name, i.text);
             }
+        };
+        put(&self.items);
+        for c in &self.chats {
+            put(&[Item::new(true, Sort::Note, "Chat", &c.title)]);
+            put(&c.items);
         }
         s
     }

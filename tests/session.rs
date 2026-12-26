@@ -8,8 +8,10 @@ use std::time::{Duration, Instant};
 
 use duobug::agent::{Access, Kind, Reply, What};
 use duobug::away::Judge;
+use duobug::agent::{Model, Tune};
 use duobug::core::{Core, Do, Go, Item, Mood, Phase, Sort, State, Talk};
 use duobug::gift::Step;
+use duobug::media;
 use duobug::net::Opts;
 use duobug::pals::{self, List, Pals, Sent};
 use duobug::store::{Log, With};
@@ -261,6 +263,69 @@ async fn three_work_together() {
     assert_eq!((a, c), (Phase::Live, Phase::Live));
     ann.act(Do::End);
     until(&cat, "goodbye", |s| (s.phase == Phase::Ended).then_some(())).await;
+}
+
+/// Another chat in the same session has its own words and its own agent, and both sides have it.
+#[tokio::test(flavor = "multi_thread")]
+async fn several_chats() {
+    let _ = duobug::remote::program.set(env!("CARGO_BIN_EXE_duobug").into());
+    let rt = tokio::runtime::Handle::current();
+    let new = || Core::new(&rt, Arc::new(|| {}), local, false);
+    let (ann, bob) = (new(), new());
+    let dir = std::env::temp_dir().join(format!("cd-chats-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    ann.act(Do::Lead(go(Kind::Claude, Access::Edit, "Ann"), "the port is closed".into(), Talk::Free));
+    let code = invite(&ann).await;
+    bob.act(Do::Guest(Go { dir: dir.clone(), exe: PathBuf::new(), ..go(Kind::Claude, Access::Edit, "Bob") }, code));
+    let solved = |s: &State| (s.mood == Mood::Solved).then_some(());
+    tokio::join!(until(&ann, "ann done", solved), until(&bob, "bob done", solved));
+    let before = ann.state.lock().unwrap().items.len();
+
+    // bob opens one, and asks for something in it with a picture
+    bob.act(Do::Open);
+    let one = |s: &State| s.chats.first().cloned();
+    let (a, b) = tokio::join!(until(&ann, "the chat at ann", one), until(&bob, "the chat at bob", one));
+    assert_eq!(a.0, b.0);
+    let pic = media::paste(40, 30, [200, 30, 30, 255].repeat(1200)).unwrap();
+    b.1.act(Do::Show("echo hi in here".into(), vec![pic], true));
+    tokio::join!(until(&a.1, "work in the chat", solved), until(&b.1, "work in the chat there", solved));
+    for c in [&a.1, &b.1] {
+        let s = c.state.lock().unwrap();
+        assert_eq!(s.title, "echo hi in here");
+        let i = s.items.iter().find(|i| i.sort == Sort::Human).unwrap();
+        assert!(i.pics.len() == 1 && i.pics[0].is_file(), "{i:?}");
+        assert!(s.items.iter().any(|i| i.sort == Sort::Step && i.ok == Some(true)));
+    }
+    assert_eq!(ann.state.lock().unwrap().items.len(), before, "the first chat heard nothing of it");
+
+    // with free access he picks the model, for this chat alone
+    let m = |id: &str| Model { id: id.into(), name: id.into(), ..Default::default() };
+    ann.act(Do::Models(vec![m(""), m("big")]));
+    until(&b.1, "models", |s| (s.models.len() == 2).then_some(())).await;
+    let tune = |id: &str| Tune { model: id.into(), effort: String::new() };
+    b.1.act(Do::Tune(tune("not one of them")));
+    b.1.act(Do::Tune(tune("big")));
+    let big = |s: &State| (s.tune.model == "big").then_some(());
+    tokio::join!(until(&a.1, "the model", big), until(&b.1, "the model there", big));
+    assert_eq!(ann.state.lock().unwrap().tune.model, "");
+
+    // free access lets files through, unless he says otherwise
+    let f = std::env::temp_dir().join(format!("cd-auto-{}.txt", std::process::id()));
+    std::fs::write(&f, "x").unwrap();
+    bob.act(Do::Auto(Some(false)));
+    ann.act(Do::Give(vec![f.clone()]));
+    until(&bob, "an offer", |s| (s.gifts.first()?.step == Step::Asked).then_some(())).await;
+    bob.act(Do::Auto(None));
+    let got = until(&bob, "the file", |s| s.gifts.first().filter(|g| g.step == Step::Saved).map(|g| g.path.clone())).await;
+    let _ = (std::fs::remove_file(got), std::fs::remove_file(f));
+
+    a.1.act(Do::Title("Colours".into()));
+    until(&b.1, "the name", |s| (s.title == "Colours").then_some(())).await;
+    ann.act(Do::Shut(a.0));
+    until(&bob, "no chat", |s| s.chats.is_empty().then_some(())).await;
+    ann.act(Do::End);
+    until(&bob, "goodbye", |s| (s.phase == Phase::Ended).then_some(())).await;
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// One agent and two PCs that need help.

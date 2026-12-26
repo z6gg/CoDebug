@@ -50,7 +50,7 @@ impl App {
 
     pub fn fresh_box(&mut self, ctx: &egui::Context, p: &Pal) {
         let step = self.fresh.lock().unwrap().clone();
-        let idle = matches!(self.core.state.lock().unwrap().phase, Phase::Idle | Phase::Ended);
+        let idle = self.open().is_empty();
         // comes up by itself once for each version, and never in the middle of something
         if let Step::Found(n) = &step
             && n.ver != self.cfg.later

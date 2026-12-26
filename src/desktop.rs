@@ -29,6 +29,45 @@ fn show(dir: &Path) {
     unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), dir.as_ptr(), none, none, SW_SHOWNORMAL) };
 }
 
+/// Whether this program has the rights of an administrator.
+#[cfg(windows)]
+pub fn admin() -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    static on: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *on.get_or_init(|| unsafe {
+        let mut t = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t) == 0 {
+            return false;
+        }
+        let (mut e, mut n) = (TOKEN_ELEVATION { TokenIsElevated: 0 }, 0);
+        let size = size_of::<TOKEN_ELEVATION>() as u32;
+        let ok = GetTokenInformation(t, TokenElevation, &raw mut e as _, size, &mut n) != 0;
+        CloseHandle(t);
+        ok && e.TokenIsElevated != 0
+    })
+}
+
+/// Starts Duobug once more as administrator. Windows asks first, and false means that was a no.
+#[cfg(windows)]
+pub fn raise() -> bool {
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    let (verb, exe) = (wide(Path::new("runas")), wide(&std::env::current_exe().unwrap_or_default()));
+    let none = std::ptr::null();
+    unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), exe.as_ptr(), none, none, SW_SHOWNORMAL) as isize > 32 }
+}
+
+#[cfg(not(windows))]
+pub fn admin() -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn raise() -> bool {
+    false
+}
+
 /// Moves it to the recycle bin.
 #[cfg(windows)]
 pub fn trash(p: &Path) -> Result<(), String> {

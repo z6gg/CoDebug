@@ -77,7 +77,6 @@ fn main() {
     if let Some(n) = args.iter().position(|a| a == "--mcp-config") {
         let v: Value = serde_json::from_slice(&std::fs::read(&args[n + 1]).unwrap()).unwrap();
         let f = &v["mcpServers"]["friend"];
-        assert!(has("--strict-mcp-config"));
         for v in lines.by_ref() {
             if v["type"] == "user" {
                 let text = far(f["command"].as_str().unwrap(), pairs(&f["env"])) + "[[done]]";

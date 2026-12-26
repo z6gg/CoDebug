@@ -1,5 +1,7 @@
 //! The Remote tab: our agent on a friend's PC, or a friend's agent on this one.
 
+use std::path::PathBuf;
+
 use eframe::egui::{self, Align, Frame, Layout, RichText, ScrollArea, Stroke, TextEdit, Ui, vec2};
 use egui_phosphor::regular as ic;
 
@@ -39,6 +41,13 @@ const talks: [(Talk, &str, &str); 3] = [
     (Talk::Free, "Friend can ask too", "What they write goes straight to your agent"),
 ];
 
+/// Where our agent sits when no folder of ours was picked.
+pub fn far_desk() -> PathBuf {
+    let dir = crate::store::root().join("remote").join("desk");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
 impl App {
     /// This PC is the one being worked on.
     pub fn guest(&self) -> bool {
@@ -51,14 +60,14 @@ impl App {
         !self.cfg.remote || self.guest()
     }
 
-    /// Changes between the two tabs, unless a session is open.
+    /// Changes between the two tabs.
     pub fn set_remote(&mut self, on: bool, now: f64) {
-        let phase = self.core.state.lock().unwrap().phase.clone();
-        match phase {
-            Phase::Idle => {}
-            Phase::Ended => self.core.act(Do::Reset),
-            _ => return self.tell("End this session first", now),
+        if self.cfg.remote == on {
+            self.visit = None;
+            return self.go_to(super::Tab::Session, now);
         }
+        // a session that is open goes on behind it
+        self.another(now);
         self.cfg.remote = on;
         self.visit = None;
         self.go_to(super::Tab::Session, now);
@@ -109,6 +118,7 @@ impl App {
                 self.idea(ui, p, out.galley_pos, &ideas);
             }
             ui.horizontal(|ui| {
+                self.folder_chip(ui, p);
                 self.agent_menu(ui, p);
                 self.model_menu(ui, p, self.cfg.kind, 440.0);
                 self.lead_menu(ui, p);
@@ -135,7 +145,7 @@ impl App {
         Go {
             kind: k,
             exe: Default::default(),
-            dir: self.folder().unwrap_or_default(),
+            dir: self.folder().unwrap_or_else(far_desk),
             access: self.cfg.guest,
             tune: self.tune(k),
             name: self.cfg.name.trim().into(),
@@ -186,7 +196,7 @@ impl App {
             if screen::able {
                 rule(ui, p);
                 let on = self.core.state.lock().unwrap().screen;
-                let hint = if on { "It can see your screen and use your mouse" } else { "Off. It only works with files and commands" };
+                let hint = if on { "It and your friend can see your screen and use your mouse" } else { "Off. It only works with files and commands" };
                 if pick_in(ui, p, 430.0, Some((ic::CURSOR_CLICK, p.friend)), "Let it use my screen", hint, on) {
                     self.core.act(Do::Screen(!on));
                 }
@@ -248,7 +258,7 @@ impl App {
                             });
                             ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
                                 ui.label(RichText::new(ic::CURSOR_CLICK).font(reg(16.0)).color(p.you));
-                                say(ui, "It can use my screen, mouse and keyboard", med(14.0), p.text);
+                                say(ui, "They can use my screen, mouse and keyboard", med(14.0), p.text);
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if screen::able {
                                         switch(ui, p, "Let it use my screen", &mut self.screen);
@@ -260,7 +270,7 @@ impl App {
                             if self.screen {
                                 ui.horizontal(|ui| {
                                     ui.label(RichText::new(ic::WARNING).font(reg(16.0)).color(p.bad));
-                                    let s = "It sees everything you have open, and the limits for files and commands don't hold there. Close what is private.";
+                                    let s = "Your friend can watch too. They see everything you have open, and the limits for files and commands don't hold there. Close what is private.";
                                     say(ui, s, reg(13.5), p.bad);
                                 });
                             }
@@ -270,7 +280,14 @@ impl App {
                                     ic::SHIELD_CHECK,
                                     "Files outside the folder, and files that can hold passwords, always ask you first.",
                                 ),
-                                (ic::WARNING, "A command can do whatever you can do on this PC, so read it before you say yes."),
+                                (
+                                    ic::WARNING,
+                                    if crate::desktop::admin() {
+                                        "Duobug runs as administrator, so a command can change anything on this PC. Read it before you say yes."
+                                    } else {
+                                        "A command can do whatever you can do on this PC, so read it before you say yes."
+                                    },
+                                ),
                             ] {
                                 ui.horizontal(|ui| {
                                     ui.label(RichText::new(pic).font(reg(16.0)).color(p.muted));
@@ -320,13 +337,20 @@ impl App {
                     if btn(ui, p, Look::Plain, pic, word).clicked() {
                         self.core.act(Do::Pause(!paused));
                     }
-                    let (away, sees) = {
+                    let (away, sees, eyes) = {
                         let s = self.core.state.lock().unwrap();
-                        (s.away, s.screen)
+                        let eyes = s.viewer.as_ref().filter(|v| v.1.elapsed().as_secs() < 6).map(|v| v.0.clone());
+                        (s.away, s.screen, eyes)
                     };
+                    // the word has to go away by itself once they stop
+                    if eyes.is_some() {
+                        ui.ctx().request_repaint_after_secs(1.0);
+                    }
                     let does = if sees { "can use this PC and its screen" } else { "can work on this PC" };
                     let s = if paused {
                         format!("{agent} is on hold and can't do anything here")
+                    } else if let Some(who) = eyes {
+                        format!("{who} watches your screen right now")
                     } else if let Some(k) = away {
                         format!("{agent} {does}, and {} answers for you", k.name())
                     } else {

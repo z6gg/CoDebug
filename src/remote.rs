@@ -46,7 +46,14 @@ pub enum Act {
     Scroll { x: i32, y: i32, by: i32 },
     Type { text: String },
     Keys { keys: String, times: u32 },
+    // and these only to those who are new enough: a file from there and a file to there, piece by piece
+    Take { path: String, at: u64 },
+    Put { path: String, at: u64, data: String, end: bool },
 }
+
+/// How much of a file crosses the wire at once, and how large it may be.
+const piece: usize = 1_500_000;
+const heavy: u64 = 1 << 30;
 
 #[derive(Debug, PartialEq)]
 pub enum Gate {
@@ -79,6 +86,8 @@ impl Act {
                 };
                 (name, format!("{on}\nat {x}, {y}").trim().into())
             }
+            Act::Take { path, .. } => ("Copy a file from here", path.clone()),
+            Act::Put { path, .. } => ("Copy a file to here", path.clone()),
             Act::Drag { x, y, to_x, to_y } => ("Drag with the mouse", format!("from {x}, {y} to {to_x}, {to_y}")),
             Act::Scroll { by, .. } => ("Scroll", if *by < 0 { "up" } else { "down" }.into()),
             Act::Type { text } => ("Type on the keyboard", text.clone()),
@@ -94,7 +103,7 @@ impl Act {
 
     pub fn what(&self) -> What {
         match self {
-            Act::Write { .. } | Act::Edit { .. } => What::Edit,
+            Act::Write { .. } | Act::Edit { .. } | Act::Put { .. } => What::Edit,
             Act::Run { .. } => What::Run,
             Act::Question { .. } => What::Question,
             Act::Click { .. } | Act::Drag { .. } | Act::Scroll { .. } | Act::Type { .. } | Act::Keys { .. } => What::Screen,
@@ -108,7 +117,9 @@ impl Act {
             | Act::Read { path, .. }
             | Act::Find { path, .. }
             | Act::Write { path, .. }
-            | Act::Edit { path, .. } => Some(path),
+            | Act::Edit { path, .. }
+            | Act::Take { path, .. }
+            | Act::Put { path, .. } => Some(path),
             _ => None,
         }
     }
@@ -119,8 +130,10 @@ impl Act {
             Act::Run { line, .. } => format!("run {line}"),
             Act::Type { text } if risky(text) || sly(text) => format!("type {text}"),
             a if a.what() == What::Screen => "screen".into(),
-            Act::Write { path, .. } | Act::Edit { path, .. } if plain_edit(dir, path) => "edit".into(),
-            Act::Write { path, .. } | Act::Edit { path, .. } => format!("edit {path}"),
+            Act::Write { path, .. } | Act::Edit { path, .. } | Act::Put { path, .. } => match plain_edit(dir, path) {
+                true => "edit".into(),
+                false => format!("edit {path}"),
+            },
             a => format!("look {}", a.path().unwrap_or_default()),
         }
     }
@@ -143,17 +156,27 @@ impl Act {
         }
     }
 
+    /// The rest of a file that was already let through. A new one always starts at 0.
+    pub fn more(&self) -> bool {
+        matches!(self, Act::Take { at, .. } | Act::Put { at, .. } if *at > 0)
+    }
+
+    /// Older versions don't know it.
+    pub fn new(&self) -> bool {
+        matches!(self, Act::Take { .. } | Act::Put { .. })
+    }
+
     /// Whether it may happen on this PC, decided here and never by the other side.
     pub fn gate(&self, access: Access, dir: &Path) -> Gate {
         match self {
             Act::About | Act::Output { .. } | Act::Stop { .. } | Act::Look { .. } => Gate::Go,
             Act::Question { .. } => Gate::Ask,
-            Act::List { path } | Act::Read { path, .. } | Act::Find { path, .. } => {
+            Act::List { path } | Act::Read { path, .. } | Act::Find { path, .. } | Act::Take { path, .. } => {
                 if place(dir, path).is_some() && !hidden(dir, path) { Gate::Go } else { Gate::Ask }
             }
             _ if access == Access::Read => Gate::No,
             _ if access == Access::Ask => Gate::Ask,
-            Act::Write { path, .. } | Act::Edit { path, .. } => {
+            Act::Write { path, .. } | Act::Edit { path, .. } | Act::Put { path, .. } => {
                 if plain_edit(dir, path) {
                     Gate::Go
                 } else {
@@ -330,8 +353,10 @@ pub enum Ev {
         id: u64,
         ok: bool,
         text: String,
-        pic: Option<String>,
+        pics: Vec<String>,
     },
+    /// what the screen looks like now, for the person who watches
+    Frame(String),
 }
 
 /// Does what was allowed. Dropping it stops every command it started.
@@ -380,6 +405,20 @@ impl Hands {
         }
     }
 
+    /// One picture for the person who watches, and not more than a few each second.
+    pub fn frame(&self) {
+        if !self.screen {
+            return;
+        }
+        let (eyes, off, tx) = (self.eyes.clone(), self.off.clone(), self.tx.clone());
+        tokio::task::spawn_blocking(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            if let Ok((_, Some(pic))) = screen::run(&Act::Look { screen: 0, part: None, secs: 0 }, &eyes, &off) {
+                let _ = tx.send(Ev::Frame(pic));
+            }
+        });
+    }
+
     pub fn start(&mut self, id: u64, act: Act) {
         let (dir, tx) = (self.dir.clone(), self.tx.clone());
         let end = move |r: Result<String, String>| {
@@ -387,9 +426,19 @@ impl Hands {
                 Ok(t) => (true, t),
                 Err(t) => (false, t),
             };
-            let _ = tx.send(Ev::Done { id, ok, text, pic: None });
+            let _ = tx.send(Ev::Done { id, ok, text, pics: vec![] });
         };
         match act {
+            Act::Take { path, at } => {
+                let tx = self.tx.clone();
+                tokio::task::spawn_blocking(move || {
+                    let (ok, text, pics) = match full(&dir, &path).ok_or("That path can't be used.".into()).and_then(|f| cut(&f, at)) {
+                        Ok((data, size)) => (true, size.to_string(), vec![data]),
+                        Err(e) => (false, e, vec![]),
+                    };
+                    let _ = tx.send(Ev::Done { id, ok, text, pics });
+                });
+            }
             a if a.screen() => {
                 if !self.screen {
                     return end(Err(no_screen.into()));
@@ -400,7 +449,7 @@ impl Hands {
                         Ok(r) => (true, r),
                         Err(e) => (false, (e, None)),
                     };
-                    let _ = tx.send(Ev::Done { id, ok, text, pic });
+                    let _ = tx.send(Ev::Done { id, ok, text, pics: pic.into_iter().collect() });
                 });
             }
             Act::Run { line, secs } => {
@@ -474,7 +523,7 @@ async fn follow(j: Arc<Job>, job: u32, id: u64, secs: u64, tx: UnboundedSender<E
         id,
         ok,
         text: if text.is_empty() { format!("{head}. It printed nothing.") } else { format!("{head}\n{text}") },
-        pic: None,
+        pics: vec![],
     });
 }
 
@@ -571,8 +620,49 @@ fn files(dir: &Path, access: Access, act: Act) -> Result<String, String> {
                 n => Err(format!("The old text is in the file {n} times. Add lines around it.")),
             }
         }
+        Act::Put { path, at: from, data, end } => add(&at(&path)?, from, &data, end),
         _ => Err("Not a file".into()),
     }
+}
+
+/// A piece of a file in base64, and the size of all of it.
+fn cut(f: &Path, at: u64) -> Result<(String, u64), String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let bad = |e: std::io::Error| e.to_string();
+    let mut f = std::fs::File::open(f).map_err(bad)?;
+    let m = f.metadata().map_err(bad)?;
+    if !m.is_file() || m.len() > heavy {
+        return Err(if m.is_file() { "This file is too large to copy, 1 GB is the most." } else { "This is not a file. Pack a folder first." }.into());
+    }
+    let mut b = vec![];
+    f.seek(SeekFrom::Start(at)).map_err(bad)?;
+    f.take(piece as u64).read_to_end(&mut b).map_err(bad)?;
+    Ok((data_encoding::BASE64.encode(&b), m.len()))
+}
+
+/// Puts the next piece into a file beside the real one, which takes its place at the end.
+fn add(f: &Path, at: u64, data: &str, end: bool) -> Result<String, String> {
+    use std::io::Write;
+    let bad = |e: std::io::Error| e.to_string();
+    let b = data_encoding::BASE64.decode(data.as_bytes()).map_err(|e| e.to_string())?;
+    let mut name = f.file_name().ok_or("This path has no file name.")?.to_owned();
+    name.push(".part");
+    let part = f.with_file_name(name);
+    if at == 0 {
+        std::fs::create_dir_all(f.parent().ok_or("This path has no folder.")?).map_err(bad)?;
+        let _ = std::fs::remove_file(&part);
+    }
+    let mut o = std::fs::OpenOptions::new().create(at == 0).append(true).open(&part).map_err(bad)?;
+    if o.metadata().map_err(bad)?.len() != at || at + b.len() as u64 > heavy {
+        return Err("The copy got mixed up. Start it again.".into());
+    }
+    o.write_all(&b).map_err(bad)?;
+    drop(o);
+    if end {
+        std::fs::rename(&part, f).map_err(bad)?;
+        crate::desktop::mark(f);
+    }
+    Ok("Copied.".into())
 }
 
 fn list(d: &Path) -> Result<String, String> {
@@ -606,16 +696,21 @@ pub struct Call {
     pub back: Back,
 }
 
-/// Takes the answer to the agent: if it worked, the text and maybe a picture.
-pub struct Back(oneshot::Sender<(bool, String, Option<String>)>);
+/// Takes the answer to the agent: if it worked, the text and maybe pictures.
+pub struct Back(oneshot::Sender<(bool, String, Vec<String>)>);
 
 impl Back {
-    pub fn send(self, (ok, text): (bool, String)) -> bool {
-        self.show(ok, text, None)
+    /// Nobody waits for it, a person did this.
+    pub fn none() -> Self {
+        Self(oneshot::channel().0)
     }
 
-    pub fn show(self, ok: bool, text: String, pic: Option<String>) -> bool {
-        self.0.send((ok, text, pic)).is_ok()
+    pub fn send(self, (ok, text): (bool, String)) -> bool {
+        self.show(ok, text, vec![])
+    }
+
+    pub fn show(self, ok: bool, text: String, pics: Vec<String>) -> bool {
+        self.0.send((ok, text, pics)).is_ok()
     }
 }
 
@@ -638,7 +733,8 @@ impl Drop for Door {
 }
 
 impl Door {
-    pub fn open(tx: UnboundedSender<Call>) -> std::io::Result<Self> {
+    /// `dir` is where files copied from the other PC may go.
+    pub fn open(dir: PathBuf, tx: UnboundedSender<Call>) -> std::io::Result<Self> {
         let l = std::net::TcpListener::bind(("127.0.0.1", 0))?;
         l.set_nonblocking(true)?;
         let port = l.local_addr()?.port();
@@ -649,7 +745,7 @@ impl Door {
             // goes with the door, and takes every open line along
             let mut open = tokio::task::JoinSet::new();
             while let Ok((s, _)) = l.accept().await {
-                open.spawn(talk(s, k.clone(), tx.clone()));
+                open.spawn(talk(s, k.clone(), dir.clone(), tx.clone()));
             }
         });
         Ok(Self { port, key, task })
@@ -687,7 +783,7 @@ pub fn pipe() {
     }
 }
 
-async fn talk(s: tokio::net::TcpStream, key: String, tx: UnboundedSender<Call>) {
+async fn talk(s: tokio::net::TcpStream, key: String, dir: PathBuf, tx: UnboundedSender<Call>) {
     let (r, w) = s.into_split();
     let mut lines = BufReader::new(r).lines();
     match tokio::time::timeout(Duration::from_secs(10), lines.next_line()).await {
@@ -701,11 +797,11 @@ async fn talk(s: tokio::net::TcpStream, key: String, tx: UnboundedSender<Call>) 
         if v["id"].is_null() {
             continue;
         }
-        let (w, tx) = (w.clone(), tx.clone());
+        let (w, dir, tx) = (w.clone(), dir.clone(), tx.clone());
         // side by side, a slow command must not hold up the rest
         open.spawn(async move {
             let mut a = json!({"jsonrpc": "2.0", "id": v["id"]});
-            match answer(&v, &tx).await {
+            match answer(&v, &dir, &tx).await {
                 Ok(r) => a["result"] = r,
                 Err(e) => a["error"] = json!({"code": -32601, "message": e}),
             }
@@ -714,7 +810,64 @@ async fn talk(s: tokio::net::TcpStream, key: String, tx: UnboundedSender<Call>) 
     }
 }
 
-async fn answer(v: &Value, tx: &UnboundedSender<Call>) -> Result<Value, String> {
+/// Gives one thing to the app and waits for what came of it.
+async fn ask(tx: &UnboundedSender<Call>, a: &Value, act: Act) -> (bool, String, Vec<String>) {
+    let (back, got) = oneshot::channel();
+    let word = |k: &str| a[k].as_str().unwrap_or_default().trim().to_owned();
+    let _ = tx.send(Call { pc: word("pc"), why: word("why"), act, back: Back(back) });
+    got.await.unwrap_or((false, "You were stopped. End your turn now.".into(), vec![]))
+}
+
+/// Copies a file between the two PCs.
+async fn copy(out: bool, a: &Value, dir: &Path, tx: &UnboundedSender<Call>) -> Result<String, String> {
+    let need = |k: &str| a[k].as_str().map(|s| s.to_owned()).filter(|s| !s.trim().is_empty()).ok_or(format!("{k} is missing"));
+    let (from, to) = (need("from")?, need("to")?);
+    let here = if out { &from } else { &to };
+    if hidden(dir, here) {
+        return Err("That file can hold passwords or keys, so it is not copied.".into());
+    }
+    let mut at = 0u64;
+    if out {
+        let f = full(dir, &from).ok_or("The path on this PC can't be used.")?;
+        loop {
+            let (data, size) = cut(&f, at)?;
+            let next = (at + piece as u64).min(size);
+            let end = next >= size;
+            let (ok, text, _) = ask(tx, a, Act::Put { path: to.clone(), at, data, end }).await;
+            if !ok {
+                return Err(text);
+            }
+            if end {
+                return Ok(format!("Copied, {size} bytes."));
+            }
+            at = next;
+        }
+    }
+    if !plain_edit(dir, &to) {
+        return Err(format!("On this PC it can only go into {}. Move it from there if you need it somewhere else.", dir.display()));
+    }
+    let f = full(dir, &to).ok_or("The path on this PC can't be used.")?;
+    loop {
+        let (ok, text, data) = ask(tx, a, Act::Take { path: from.clone(), at }).await;
+        let size: u64 = match text.parse() {
+            Ok(n) if ok => n,
+            _ => return Err(text),
+        };
+        let data = data.into_iter().next().unwrap_or_default();
+        let got = data_encoding::BASE64.decode(data.as_bytes()).map_or(0, |b| b.len() as u64);
+        if got == 0 && at < size {
+            return Err("The file changed while it was copied.".into());
+        }
+        let end = at + got >= size;
+        add(&f, at, &data, end)?;
+        if end {
+            return Ok(format!("Copied to {}, {size} bytes.", f.display()));
+        }
+        at += got;
+    }
+}
+
+async fn answer(v: &Value, dir: &Path, tx: &UnboundedSender<Call>) -> Result<Value, String> {
     let p = &v["params"];
     Ok(match v["method"].as_str().unwrap_or_default() {
         "initialize" => json!({
@@ -726,17 +879,19 @@ async fn answer(v: &Value, tx: &UnboundedSender<Call>) -> Result<Value, String> 
         "tools/list" => json!({"tools": tools()}),
         "tools/call" => {
             let a = &p["arguments"];
-            let (ok, text, pic) = match parse(p["name"].as_str().unwrap_or_default(), a) {
-                Err(e) => (false, e, None),
-                Ok(act) => {
-                    let (back, got) = oneshot::channel();
-                    let word = |k: &str| a[k].as_str().unwrap_or_default().trim().to_owned();
-                    let _ = tx.send(Call { pc: word("pc"), why: word("why"), act, back: Back(back) });
-                    got.await.unwrap_or((false, "You were stopped. End your turn now.".into(), None))
-                }
+            let name = p["name"].as_str().unwrap_or_default();
+            let (ok, text, pics) = match name {
+                "copy_to_pc" | "copy_from_pc" => match copy(name == "copy_to_pc", a, dir, tx).await {
+                    Ok(t) => (true, t, vec![]),
+                    Err(e) => (false, e, vec![]),
+                },
+                _ => match parse(name, a) {
+                    Err(e) => (false, e, vec![]),
+                    Ok(act) => ask(tx, a, act).await,
+                },
             };
             let mut all = vec![json!({"type": "text", "text": text})];
-            if let Some(p) = pic {
+            for p in pics {
                 all.push(json!({"type": "image", "data": p, "mimeType": "image/jpeg"}));
             }
             json!({"content": all, "isError": !ok})
@@ -854,6 +1009,18 @@ fn tools() -> Value {
                 ("new_text", "string", "What it becomes")
             ],
             &["path", "old_text", "new_text"]
+        ),
+        tool(
+            "copy_to_pc",
+            "Copies a file from this PC to the friend's PC. It replaces a file that is already there.",
+            &[("from", "string", "The file on this PC"), ("to", "string", "The file on the friend's PC, relative to the shared folder")],
+            &["from", "to"]
+        ),
+        tool(
+            "copy_from_pc",
+            "Copies a file from the friend's PC into your folder on this PC. It replaces a file that is already there.",
+            &[("from", "string", "The file on the friend's PC, relative to the shared folder"), ("to", "string", "The file in your folder")],
+            &["from", "to"]
         ),
         tool(
             "run_command",
@@ -1022,12 +1189,44 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
+    #[tokio::test]
+    async fn files_cross_in_pieces() {
+        let (a, b) = (folder("here"), folder("there"));
+        let big: Vec<u8> = (0..piece * 2 + 77).map(|n| (n * 7 % 251) as u8).collect();
+        std::fs::write(a.join("big.bin"), &big).unwrap();
+        std::fs::write(a.join(".env"), "x").unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Call>();
+        let there = b.clone();
+        tokio::spawn(async move {
+            while let Some(c) = rx.recv().await {
+                match c.act {
+                    Act::Take { path, at } => {
+                        let (data, size) = cut(&there.join(path), at).unwrap();
+                        c.back.show(true, size.to_string(), vec![data])
+                    }
+                    act => c.back.send((true, files(&there, Access::Edit, act).unwrap())),
+                };
+            }
+        });
+        let go = |from: &str, to: &str| json!({"from": from, "to": to});
+        copy(true, &go("big.bin", "in/big.bin"), &a, &tx).await.unwrap();
+        assert!(std::fs::read(b.join("in/big.bin")).unwrap() == big);
+        copy(false, &go("in/big.bin", "back.bin"), &a, &tx).await.unwrap();
+        assert!(std::fs::read(a.join("back.bin")).unwrap() == big);
+        assert!(copy(true, &go(".env", "env"), &a, &tx).await.is_err());
+        assert!(copy(false, &go("in/big.bin", "../out.bin"), &a, &tx).await.is_err());
+        for d in [a, b] {
+            std::fs::remove_dir_all(d).unwrap();
+        }
+    }
+
     #[test]
     fn every_tool_is_understood() {
         let a = json!({"path": "a", "text": "a", "content": "a", "old_text": "a", "new_text": "b", "command": "a", "question": "a", "number": 1,
             "x": 1, "y": 1.0, "to_x": 2, "to_y": 2, "on": "a", "by": -1, "keys": "a"});
         for t in tools().as_array().unwrap() {
-            assert!(parse(t["name"].as_str().unwrap(), &a).is_ok(), "{t}");
+            let name = t["name"].as_str().unwrap();
+            assert!(name.starts_with("copy_") || parse(name, &a).is_ok(), "{t}");
             for m in t["inputSchema"]["required"].as_array().unwrap() {
                 assert!(!t["inputSchema"]["properties"][m.as_str().unwrap()].is_null());
             }

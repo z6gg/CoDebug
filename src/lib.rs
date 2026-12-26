@@ -6,6 +6,7 @@ pub mod core;
 pub mod desktop;
 pub mod frame;
 pub mod gift;
+pub mod media;
 pub mod net;
 pub mod notify;
 pub mod pals;

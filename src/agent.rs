@@ -12,6 +12,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
+use crate::media;
 use crate::proc;
 use crate::remote::Door;
 
@@ -225,9 +226,7 @@ impl Kind {
                 c.args(["--disallowedTools", "AskUserQuestion,EnterPlanMode,ExitPlanMode"]);
                 c.args(["--permission-mode", "default"]);
                 if let Some(t) = tools {
-                    // nothing of its own, so it can't mix up this PC and the friend's
-                    c.args(["--tools", "", "--strict-mcp-config", "--allowedTools", "mcp__friend", "--disable-slash-commands"]);
-                    c.arg("--mcp-config").arg(t);
+                    c.args(["--allowedTools", "mcp__friend"]).arg("--mcp-config").arg(t);
                     // people take their time to approve something
                     c.env("MCP_TOOL_TIMEOUT", "7200000").env("ENABLE_TOOL_SEARCH", "false");
                 }
@@ -251,7 +250,7 @@ impl Kind {
 }
 
 /// Something the agent can run on, and how hard it can be told to think.
-#[derive(Clone, PartialEq, Debug, Default)]
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct Model {
     pub id: String,
     pub name: String,
@@ -260,7 +259,7 @@ pub struct Model {
 }
 
 /// The model and the effort you picked, empty for the agent's own choice.
-#[derive(Clone, PartialEq, Debug, Default)]
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct Tune {
     pub model: String,
     pub effort: String,
@@ -327,7 +326,8 @@ pub enum Ev {
 }
 
 pub enum Cmd {
-    Prompt(String),
+    /// with pictures to look at
+    Prompt(String, Vec<PathBuf>),
     Answer(String, Reply),
     Stop,
     Tune(Tune),
@@ -342,11 +342,10 @@ pub struct Agent {
 /// How an agent starts the program that has the tools for the friend's PC.
 type Tools = Option<(String, [(&'static str, String); 2])>;
 
-/// An empty folder to sit in, and the file that tells Claude about the tools.
-fn desk(door: &Door) -> std::io::Result<(PathBuf, PathBuf)> {
+/// The file that tells Claude about the tools.
+fn desk(door: &Door) -> std::io::Result<PathBuf> {
     let ((exe, env), list) = (door.program(), door.list());
-    let dir = crate::store::root().join("remote").join("empty");
-    std::fs::create_dir_all(&dir)?;
+    std::fs::create_dir_all(crate::store::root().join("remote"))?;
     let env: HashMap<_, _> = env.iter().cloned().collect();
     let text = json!({"mcpServers": {"friend": {"command": exe, "args": ["--tools"], "env": env}}}).to_string();
     let _ = std::fs::remove_file(&list);
@@ -355,7 +354,7 @@ fn desk(door: &Door) -> std::io::Result<(PathBuf, PathBuf)> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
     std::io::Write::write_all(&mut o.open(&list)?, text.as_bytes())?;
-    Ok((dir, list))
+    Ok(list)
 }
 
 impl Agent {
@@ -368,7 +367,7 @@ impl Agent {
         Self::open(kind, c, dir, tune, None, true, ev)
     }
 
-    /// Dropping the Agent ends the process. With a `door` it works on the friend's PC and not in `dir`.
+    /// Dropping the Agent ends the process. With a `door` it works on the friend's PC too.
     pub fn start(
         kind: Kind,
         exe: &Path,
@@ -379,8 +378,7 @@ impl Agent {
     ) -> Result<Self, String> {
         let tools: Tools = door.map(|d| d.program());
         let desk = door.map(desk).transpose().map_err(|e| format!("Could not prepare the tools: {e}"))?;
-        let dir = desk.as_ref().map_or(dir, |d| &d.0);
-        let c = kind.command(exe, tune, desk.as_ref().map(|d| d.1.as_path()));
+        let c = kind.command(exe, tune, desk.as_deref());
         Self::open(kind, c, dir, tune, tools, false, ev)
     }
 
@@ -447,7 +445,7 @@ async fn run(mut kid: tokio::process::Child, mut drv: Box<dyn Driver>, mut rx: U
                 _ => break,
             },
             c = rx.recv() => match c {
-                Some(Cmd::Prompt(t)) => drv.prompt(&t, &mut o),
+                Some(Cmd::Prompt(t, pics)) => drv.prompt(&t, &pics, &mut o),
                 Some(Cmd::Answer(id, r)) => drv.answer(&id, r, &mut o),
                 Some(Cmd::Stop) => drv.stop(&mut o),
                 Some(Cmd::Tune(t)) => drv.tune(t, &mut o),
@@ -470,7 +468,7 @@ struct Turn {
 
 trait Driver: Send {
     fn open(&mut self, o: &mut Turn);
-    fn prompt(&mut self, text: &str, o: &mut Turn);
+    fn prompt(&mut self, text: &str, pics: &[PathBuf], o: &mut Turn);
     fn answer(&mut self, id: &str, r: Reply, o: &mut Turn);
     fn stop(&mut self, o: &mut Turn);
     fn tune(&mut self, t: Tune, o: &mut Turn);
@@ -558,9 +556,14 @@ impl Driver for Claude {
         }
     }
 
-    fn prompt(&mut self, text: &str, o: &mut Turn) {
+    fn prompt(&mut self, text: &str, pics: &[PathBuf], o: &mut Turn) {
         self.stopping = false;
-        o.send.push(json!({"type": "user", "message": {"role": "user", "content": text}}));
+        let mut content = json!(text);
+        if !pics.is_empty() {
+            let pic = |d: String| json!({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": d}});
+            content = pics.iter().filter_map(|p| media::pack(p)).map(pic).chain([json!({"type": "text", "text": text})]).collect();
+        }
+        o.send.push(json!({"type": "user", "message": {"role": "user", "content": content}}));
     }
 
     fn answer(&mut self, id: &str, r: Reply, o: &mut Turn) {
@@ -605,7 +608,12 @@ impl Driver for Claude {
             },
             "assistant" if !sub => {
                 for b in v["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_use") {
-                    let (_, what, detail) = self.describe(b["name"].as_str().unwrap_or_default(), &b["input"]);
+                    let name = b["name"].as_str().unwrap_or_default();
+                    // what it does on the other PC is shown by us, with the reason and the result
+                    if name.starts_with("mcp__friend") {
+                        continue;
+                    }
+                    let (_, what, detail) = self.describe(name, &b["input"]);
                     o.ev.push(Ev::Step { id: txt(&b["id"]), what, detail });
                 }
             }
@@ -670,7 +678,7 @@ struct Codex {
     tools: Tools,
     thread: String,
     turn: String,
-    wait: Vec<String>,
+    wait: Vec<(String, Vec<PathBuf>)>,
     asks: HashMap<String, Value>,
     // file edits are described when they start, not when they ask
     edits: HashMap<String, (Vec<String>, String)>,
@@ -737,6 +745,7 @@ impl Codex {
                 self.edits.insert(txt(&i["id"]), (paths, diff));
                 ("Edit a file".into(), short.join(", "))
             }
+            "mcpToolCall" if i["server"] == "friend" => return None,
             "mcpToolCall" | "dynamicToolCall" => (format!("Use {}", txt(&i["tool"])), String::new()),
             "webSearch" => ("Search the web".into(), txt(&i["query"])),
             _ => return None,
@@ -757,12 +766,14 @@ impl Driver for Codex {
         self.full = Some(on);
     }
 
-    fn prompt(&mut self, text: &str, o: &mut Turn) {
+    fn prompt(&mut self, text: &str, pics: &[PathBuf], o: &mut Turn) {
         if self.thread.is_empty() {
-            return self.wait.push(text.into());
+            return self.wait.push((text.into(), pics.into()));
         }
         self.last.clear();
-        let mut p = json!({"threadId": self.thread, "input": [{"type": "text", "text": text}]});
+        let pics = pics.iter().map(|p| json!({"type": "localImage", "path": p.to_string_lossy()}));
+        let input: Value = [json!({"type": "text", "text": text})].into_iter().chain(pics).collect();
+        let mut p = json!({"threadId": self.thread, "input": input});
         // each of these stays for the turns after it, so going back to the default is said as well
         let own = self.tune.model.is_empty();
         let model = if own { &self.base.model } else { &self.tune.model };
@@ -814,11 +825,7 @@ impl Driver for Codex {
                 let mut p = json!({"cwd": self.dir, "approvalPolicy": "untrusted", "sandbox": "workspace-write"});
                 if let Some((exe, env)) = &self.tools {
                     let env: HashMap<_, _> = env.iter().cloned().collect();
-                    // its own ways to touch a PC are off, so it can't mix up this one and the friend's
-                    let off = ["shell_tool", "unified_exec", "apps", "plugins", "browser_use", "computer_use", "multi_agent"];
-                    let off: HashMap<_, _> = off.into_iter().map(|f| (f, false)).collect();
-                    p["sandbox"] = json!("read-only");
-                    p["config"] = json!({"features": off, "mcp_servers": {"friend": {"command": exe, "args": ["--tools"], "env": env,
+                    p["config"] = json!({"mcp_servers": {"friend": {"command": exe, "args": ["--tools"], "env": env,
                         "default_tools_approval_mode": "approve", "tool_timeout_sec": 7200}}});
                 }
                 o.send.push(json!({"id": 2, "method": "thread/start", "params": p}));
@@ -826,8 +833,8 @@ impl Driver for Codex {
                 let r = &v["result"];
                 self.thread = txt(&r["thread"]["id"]);
                 self.base = Tune { model: txt(&r["model"]), effort: txt(&r["reasoningEffort"]) };
-                for t in std::mem::take(&mut self.wait) {
-                    self.prompt(&t, o);
+                for (t, pics) in std::mem::take(&mut self.wait) {
+                    self.prompt(&t, &pics, o);
                 }
             }
             return;
@@ -924,7 +931,7 @@ struct Acp {
     dir: String,
     tools: Tools,
     session: String,
-    wait: Vec<String>,
+    wait: Vec<(String, Vec<PathBuf>)>,
     asks: HashMap<String, (Value, Value, String)>,
     /// the model you picked, and the one it starts with
     model: String,
@@ -1017,12 +1024,15 @@ impl Driver for Acp {
         }
     }
 
-    fn prompt(&mut self, text: &str, o: &mut Turn) {
+    fn prompt(&mut self, text: &str, pics: &[PathBuf], o: &mut Turn) {
         if self.session.is_empty() {
-            return self.wait.push(text.into());
+            return self.wait.push((text.into(), pics.into()));
         }
         self.text.clear();
-        let p = json!({"sessionId": self.session, "prompt": [{"type": "text", "text": text}]});
+        let pic = |d: String| json!({"type": "image", "data": d, "mimeType": "image/jpeg"});
+        let pics = pics.iter().filter_map(|p| media::pack(p)).map(pic);
+        let all: Value = [json!({"type": "text", "text": text})].into_iter().chain(pics).collect();
+        let p = json!({"sessionId": self.session, "prompt": all});
         self.turn = self.call("session/prompt", p, o);
     }
 
@@ -1079,8 +1089,8 @@ impl Driver for Acp {
                 if !self.model.is_empty() {
                     self.tune(Tune { model: self.model.clone(), ..Default::default() }, o);
                 }
-                for t in std::mem::take(&mut self.wait) {
-                    self.prompt(&t, o);
+                for (t, pics) in std::mem::take(&mut self.wait) {
+                    self.prompt(&t, &pics, o);
                 }
             } else if id == self.turn {
                 self.turn = 0;
@@ -1108,7 +1118,9 @@ impl Driver for Acp {
                         self.text.clear();
                         o.ev.push(Ev::Fresh);
                         let (_, what, detail) = self.describe(u);
-                        o.ev.push(Ev::Step { id, what, detail: detail.lines().next().unwrap_or_default().into() });
+                        if u["rawInput"]["ServerName"] != "friend" {
+                            o.ev.push(Ev::Step { id, what, detail: detail.lines().next().unwrap_or_default().into() });
+                        }
                     }
                     "tool_call_update" if matches!(u["status"].as_str(), Some("completed" | "failed")) => {
                         o.ev.push(Ev::StepEnd { id, ok: u["status"] == "completed" })
@@ -1208,10 +1220,10 @@ mod tests {
         c.line(&json!({"id": 2, "result": {"thread": {"id": "t"}, "model": "base", "reasoningEffort": "medium"}}), &mut o);
         c.tune(Tune { model: "big".into(), effort: "high".into() }, &mut o);
         c.full(true);
-        c.prompt("one", &mut o);
+        c.prompt("one", &[], &mut o);
         c.tune(Tune::default(), &mut o);
         c.full(false);
-        c.prompt("two", &mut o);
+        c.prompt("two", &[], &mut o);
         let said = |n: usize, k: &str| o.send[n]["params"][k].clone();
         assert_eq!((said(0, "model"), said(0, "effort")), (json!("big"), json!("high")));
         assert_eq!(said(0, "sandboxPolicy")["type"], "dangerFullAccess");
@@ -1237,7 +1249,7 @@ mod tests {
     fn codex_waits_for_its_thread_and_reports_the_last_message() {
         let (mut c, mut o) = (Codex::new("/p".into()), Turn::default());
         c.open(&mut o);
-        c.prompt("hello", &mut o);
+        c.prompt("hello", &[], &mut o);
         assert_eq!(o.send.len(), 1);
         c.line(&json!({"id": 1, "result": {}}), &mut o);
         c.line(&json!({"id": 2, "result": {"thread": {"id": "t"}}}), &mut o);

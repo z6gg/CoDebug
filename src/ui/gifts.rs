@@ -8,7 +8,7 @@ use egui_phosphor::regular as ic;
 
 use super::App;
 use super::motion::{arrive, flow, hop};
-use super::parts::{Look, btn, cut, icon_btn, mix, say};
+use super::parts::{Look, btn, cut, icon_btn, mix, say, seg_in};
 use super::theme::{Pal, bold, med, reg};
 use crate::core::{Do, join};
 use crate::desktop;
@@ -75,6 +75,9 @@ impl App {
             if live {
                 self.drop_zone(ui, p, &to);
             }
+            if live {
+                self.take_choice(ui, p);
+            }
             let most = (ui.available_height() - 30.0).max(90.0);
             ScrollArea::vertical().id_salt("gifts").max_height(most).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -84,6 +87,23 @@ impl App {
                 }
             });
         });
+    }
+
+    pub fn set_take(&mut self, all: bool) {
+        self.cfg.take = Some(all);
+        self.core.act(Do::Auto(Some(all)));
+        self.behind(|a| a.core.act(Do::Auto(Some(all))));
+    }
+
+    /// What happens with files from the others. Until you pick, it goes by the access you gave.
+    fn take_choice(&mut self, ui: &mut Ui, p: &Pal) {
+        let on = self.core.state.lock().unwrap().auto;
+        say(ui, "When someone sends you files", reg(12.5), p.muted);
+        if let Some(n) = seg_in(ui, p, "take", &["Accept all", "Ask me first"], !on as usize, ui.available_width()) {
+            self.set_take(n == 0);
+        }
+        let word = if on { "They are saved in Downloads right away" } else { "Nothing is saved without your yes" };
+        say(ui, word, reg(12.0), p.faint);
     }
 
     fn drop_zone(&mut self, ui: &mut Ui, p: &Pal, to: &Result<String, (String, &str)>) {
@@ -97,7 +117,7 @@ impl App {
         let mid = egui::Align2::CENTER_CENTER;
         paint.text(at(28.0 - 2.0 * hot), mid, ic::UPLOAD_SIMPLE, reg(22.0), mix(p.muted, p.you, hot));
         let (head, sub) = match to {
-            Ok(who) => ("Drop files or folders here".to_owned(), format!("{who} can accept or decline")),
+            Ok(who) => ("Drop files or folders here".to_owned(), format!("They go to {who}")),
             Err((why, more)) => (why.clone(), (*more).to_owned()),
         };
         let wide = r.width() - 16.0;
@@ -112,12 +132,19 @@ impl App {
         if res.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             self.choose_gift(false);
         }
+        // both together sit in the middle, going by how wide they were in the last frame
+        let id = egui::Id::unique("gift-buttons");
+        let both: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(180.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            if btn(ui, p, Look::Plain, "", "Add files").clicked() {
+            ui.add_space(((ui.available_width() - both) / 2.0 - 6.0).max(0.0));
+            let files = btn(ui, p, Look::Plain, "", "Add files");
+            let folder = btn(ui, p, Look::Plain, "", "Add folder");
+            ui.data_mut(|d| d.insert_temp(id, folder.rect.right() - files.rect.left()));
+            if files.clicked() {
                 self.choose_gift(false);
             }
-            if btn(ui, p, Look::Plain, "", "Add folder").clicked() {
+            if folder.clicked() {
                 self.choose_gift(true);
             }
         });

@@ -3,11 +3,12 @@ use egui_phosphor::regular as ic;
 
 use super::motion::{arrive, dialog};
 use super::parts::{self, Look, btn, entry, field, rule, say};
+use super::talks::{Tabbed, first, strip};
 use super::text;
 use super::theme::{Pal, bold, reg};
-use super::{App, Tab};
+use super::{App, Tab, far::far_desk};
 use crate::agent::Status;
-use crate::core::{Do, Go, Item, Phase, Role, Sort, join};
+use crate::core::{Do, Go, Item, Role, Sort, join};
 use crate::pals::Friend;
 use crate::store::{self, Log};
 
@@ -24,8 +25,7 @@ pub enum Deed {
     Drop,
 }
 
-/// `free` when no session is going on, so another one could start.
-pub fn deeds(ui: &mut Ui, p: &Pal, l: &Log, free: bool) -> Option<Deed> {
+pub fn deeds(ui: &mut Ui, p: &Pal, l: &Log) -> Option<Deed> {
     ui.spacing_mut().item_spacing.y = 1.0;
     let (pin, unpin) = ((ic::PUSH_PIN, "Pin to the top"), (ic::PUSH_PIN_SLASH, "Unpin"));
     let pin = if l.pin { unpin } else { pin };
@@ -39,9 +39,6 @@ pub fn deeds(ui: &mut Ui, p: &Pal, l: &Log, free: bool) -> Option<Deed> {
         (ic::COPY, "Copy as text", Deed::Copy),
         (ic::FLOPPY_DISK, "Save as a file", Deed::Save),
     ] {
-        if matches!(d, Deed::Go | Deed::Again) && !free {
-            continue;
-        }
         if matches!(d, Deed::Name | Deed::Copy) {
             rule(ui, p);
         }
@@ -73,9 +70,7 @@ impl App {
             Deed::Open => (self.log_at, self.tab, self.tab_at) = (n, Tab::History, now),
             Deed::Go => self.again(&l, now),
             Deed::Again => {
-                if self.core.state.lock().unwrap().phase == Phase::Ended {
-                    self.core.act(Do::Reset);
-                }
+                self.another(now);
                 *(if self.cfg.remote { &mut self.cfg.errand } else { &mut self.cfg.task }) = l.task;
                 self.go_to(Tab::Session, now);
             }
@@ -119,9 +114,6 @@ impl App {
     /// Goes on with a past session. What needs nobody else works at once, the others get an invite
     /// now or when they come online.
     pub fn again(&mut self, l: &Log, now: f64) {
-        if !matches!(self.core.state.lock().unwrap().phase, Phase::Idle | Phase::Ended) {
-            return self.tell("End this session first", now);
-        }
         let (ids, role) = (self.known(l), l.role());
         let who = join(l.others().iter().map(|w| w.name.as_str()));
         if role == Role::Guest {
@@ -138,9 +130,11 @@ impl App {
         if self.agent_status(kind) != Status::Ready {
             return self.tell(&format!("{} has to be ready first, look in Settings", kind.name()), now);
         }
+        // whatever is on screen goes on behind it
+        self.another(now);
         (self.cfg.kind, self.cfg.remote, self.visit) = (kind, far, None);
         let dir = std::path::Path::new(&l.dir);
-        if !far && dir.is_dir() && std::env::home_dir().is_none_or(|h| h != dir) {
+        if dir.is_dir() && dir != far_desk() && std::env::home_dir().is_none_or(|h| h != dir) {
             self.set_folder(l.dir.clone());
         }
         self.go_to(Tab::Session, now);
@@ -258,7 +252,7 @@ impl App {
 
     pub fn history_page(&mut self, ui: &mut Ui, p: &Pal, now: f64) {
         let logs = self.logs.take().unwrap_or_default();
-        let (free, mut go) = (!self.live(), None);
+        let mut go = None;
         if let Some(l) = logs.get(self.log_at) {
             ScrollArea::vertical().id_salt(l.at).auto_shrink(false).show(ui, |ui| {
                 Frame::new().inner_margin(egui::Margin::symmetric(24, 28)).show(ui, |ui| {
@@ -269,15 +263,13 @@ impl App {
                             let how = if l.solved { "Done" } else { "Ended" };
                             say(ui, &format!("{how} with {}", l.peer), reg(13.0), if l.solved { p.ok } else { p.muted });
                         });
-                        if free {
-                            say(ui, &self.outlook(l), reg(13.0), p.muted);
-                        }
+                        say(ui, &self.outlook(l), reg(13.0), p.muted);
                         ui.horizontal(|ui| {
                             let word = match l.role() {
                                 Role::Guest => "Ask them to continue",
                                 _ => "Continue",
                             };
-                            if free && btn(ui, p, Look::Main, ic::PLAY, word).clicked() {
+                            if btn(ui, p, Look::Main, ic::PLAY, word).clicked() {
                                 go = Some(l.clone());
                             }
                             if btn(ui, p, Look::Plain, ic::COPY, "Copy as text").clicked() {
@@ -289,8 +281,22 @@ impl App {
                             }
                         });
                         ui.add_space(8.0);
+                        if self.past_talk.0 != l.at {
+                            self.past_talk = (l.at, 0);
+                        }
+                        if !l.chats.is_empty() {
+                            let tab = |id, name| Tabbed { id, name, busy: false, stuck: false };
+                            let rest = l.chats.iter().map(|c| tab(c.id, c.title.clone()));
+                            let all: Vec<Tabbed> = std::iter::once(tab(0, first(&l.title))).chain(rest).collect();
+                            ui.horizontal_wrapped(|ui| {
+                                if let Some(n) = strip(ui, p, &all, self.past_talk.1, false).0 {
+                                    self.past_talk.1 = n;
+                                }
+                            });
+                        }
+                        let items = l.chats.iter().find(|c| c.id == self.past_talk.1).map_or(&l.items, |c| &c.items);
                         self.past_rows.begin(ui);
-                        for (n, i) in l.items.iter().enumerate() {
+                        for (n, i) in items.iter().enumerate() {
                             // it was still going when the session ended
                             let cut = i.sort == Sort::Step && i.ok.is_none();
                             let cut = cut.then(|| Item { ok: Some(false), ..i.clone() });
@@ -303,7 +309,7 @@ impl App {
         } else {
             ui.add_space(ui.available_height() * 0.36);
             ui.vertical_centered(|ui| {
-                say(ui, "Pick a past session", bold(20.0), p.text);
+                say(ui, "Pick a session", bold(20.0), p.text);
                 say(ui, "They are listed in the sidebar.", reg(14.0), p.muted);
             });
         }

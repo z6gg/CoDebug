@@ -18,20 +18,29 @@ const wide: f32 = 760.0;
 
 impl App {
     pub fn session_page(&mut self, ui: &mut Ui, p: &Pal, now: f64) {
-        let shared = self.core.state.clone();
-        let (live, mood, count, cap, asks, role) = {
+        // the words come from the chat that is open, who is here is the same for all of them
+        let (shared, main) = (self.line().state, self.core.state.clone());
+        let (mood, count, cap, asks) = {
             let s = shared.lock().unwrap();
-            (s.phase == Phase::Live, s.mood, s.count, s.cap, s.asks.clone(), s.role)
+            (s.mood, s.count, s.cap, s.asks.clone())
+        };
+        let (live, role) = {
+            let s = main.lock().unwrap();
+            (s.phase == Phase::Live, s.role)
         };
         // whoever has the agent, its name and what it is up to
         let (agent, friend, busy, theirs) = {
+            let (q, names) = {
+                let s = main.lock().unwrap();
+                (s.peer().cloned().unwrap_or_default(), s.names())
+            };
             let s = shared.lock().unwrap();
-            let q = s.peer().cloned().unwrap_or_default();
             let waits = s.peers.iter().find(|p| p.mood == Mood::Asking).map(|p| p.name.clone());
-            let (a, m) = if role == Role::Guest { (q.agent.clone(), q.mood) } else { (s.agent.clone(), s.mood) };
+            let there = s.peer().map_or(q.mood, |p| p.mood);
+            let (a, m) = if role == Role::Guest { (q.agent.clone(), there) } else { (s.agent.clone(), s.mood) };
             (
                 a,
-                if role == Role::Guest { q.name } else { s.names() },
+                if role == Role::Guest { q.name } else { names },
                 m == Mood::Working && (role != Role::Guest || s.asks.is_empty() && mood != Mood::Paused),
                 (waits, q.theirs, s.held),
             )
@@ -49,11 +58,12 @@ impl App {
                         ui,
                         |ui| {
                             ui.set_width(ui.available_width());
-                            let spots = wire::card(ui, p, &shared.lock().unwrap(), &self.pulses, self.cfg.still);
+                            let spots = wire::card(ui, p, &main.lock().unwrap(), &self.pulses, self.cfg.still);
                             self.meet(ui, p, &spots, now);
                             if live && self.hosting && nav(ui, p, ic::USER_PLUS, "Invite someone", "", false, false).clicked() {
                                 self.asking = true;
                             }
+                            self.watch_card(ui, p, now);
                             ui.add_space(4.0);
                             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
                             ui.painter().rect_filled(r, 0, p.line);
@@ -92,6 +102,11 @@ impl App {
                     self.gift_card(ui, p);
                 });
         }
+        Panel::top("chats")
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(Frame::new().inner_margin(egui::Margin { left: 24, right: 24, top: 12, bottom: 0 }))
+            .show(ui, |ui| column(ui, wide, |ui| self.chat_bar(ui, p, live)));
         Panel::bottom("say")
             .resizable(false)
             .show_separator_line(false)
@@ -101,7 +116,7 @@ impl App {
                     ui.spacing_mut().item_spacing.y = 10.0;
                     if live {
                         let offers: Vec<_> = {
-                            let s = shared.lock().unwrap();
+                            let s = main.lock().unwrap();
                             let open = |g: &&Gift| !g.key.0 && g.step == Step::Asked;
                             s.gifts.iter().filter(open).filter(|_| slim).take(2).cloned().collect()
                         };
@@ -150,8 +165,12 @@ impl App {
                     column(ui, wide, |ui| {
                         ui.spacing_mut().item_spacing.y = 12.0;
                         let st = shared.lock().unwrap();
-                        if !st.task.is_empty() {
+                        let other = self.talk > 0;
+                        if !st.task.is_empty() && !other {
                             text::line(ui, p, &st.task, p.text, 18.0);
+                        }
+                        if other && live && st.items.is_empty() && st.draft.is_empty() {
+                            super::talks::empty(ui, p, &agent);
                         }
                         let mut moving = false;
                         self.rows.begin(ui);
@@ -223,6 +242,7 @@ impl App {
                             _ if knock => format!("{friend} wants to join"),
                             _ if asked => format!("{agent} has a question for you"),
                             _ if pass => format!("{friend} wants to tell {agent}"),
+                            Role::Lead if a.who.is_empty() => format!("{agent} wants to {what} on your PC"),
                             Role::Lead => format!("{agent} wants to {what} on {friend}'s PC"),
                             Role::Guest => format!("{agent} wants to {what} on this PC"),
                             Role::Pair => format!("{agent} wants to {what}"),
@@ -233,7 +253,8 @@ impl App {
                         say(ui, &format!("Reason: {}", a.why), reg(14.0), p.muted);
                     }
                     let (away, looks) = {
-                        let s = self.core.state.lock().unwrap();
+                        let line = self.line();
+                        let s = line.state.lock().unwrap();
                         (s.away.map_or("", |k| k.name()), s.looks.as_ref() == Some(&a.id))
                     };
                     if looks {
@@ -270,10 +291,10 @@ impl App {
                             let full = !self.answer.trim().is_empty();
                             if (parts::btn_on(ui, p, Look::Main, "", "Answer", full).clicked() || enter) && full {
                                 let t = std::mem::take(&mut self.answer).trim().to_owned();
-                                self.core.act(Do::Words(a.id.clone(), t));
+                                self.line().act(Do::Words(a.id.clone(), t));
                             }
                             if btn(ui, p, Look::Quiet, "", "Skip").clicked() {
-                                self.core.act(Do::Answer(a.id.clone(), Reply::Deny));
+                                self.line().act(Do::Answer(a.id.clone(), Reply::Deny));
                             }
                         });
                         return;
@@ -304,7 +325,7 @@ impl App {
                             r = Some(Reply::Deny);
                         }
                         if let Some(r) = r {
-                            self.core.act(Do::Answer(a.id.clone(), r));
+                            self.line().act(Do::Answer(a.id.clone(), r));
                         }
                     });
                 });
@@ -414,7 +435,7 @@ impl App {
                 if let Some((word, d)) = act {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if btn(ui, p, Look::Plain, "", &word).clicked() {
-                            self.core.act(d);
+                            self.line().act(d);
                         }
                     });
                 }
@@ -429,6 +450,11 @@ impl App {
         let to_friend = self.to_friend || guest && talk == Talk::No;
         let id = egui::Id::unique("words");
         composer(ui, p, id, 0.0, |ui| {
+            let now = ui.input(|i| i.time);
+            if ui.memory(|m| m.has_focus(id)) {
+                self.pasted(ui, now);
+            }
+            let ready = self.clip_row(ui, p, now);
             // grows with the text up to about five lines, going by its height in the last frame
             let tid = id.with("tall");
             let tall = ui.data(|d| d.get_temp(tid)).unwrap_or(34.0_f32).clamp(34.0, 124.0);
@@ -450,6 +476,9 @@ impl App {
                 go = r.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
             });
             ui.horizontal(|ui| {
+                if icon_btn(ui, p, ic::PAPERCLIP, "Add pictures or videos").clicked() {
+                    self.attach_box();
+                }
                 let names =
                     if guest { [agent, friend] } else { ["My agent", if self.crowd() > 1 { "Everyone" } else { "Friend" }] };
                 if !(guest && talk == Talk::No)
@@ -466,27 +495,34 @@ impl App {
                         self.talk_menu(ui, p);
                     }
                 }
-                if !guest {
+                if guest {
+                    self.guest_models(ui, p, 90.0);
+                } else {
                     let k = self.core.state.lock().unwrap().kind;
                     self.model_menu(ui, p, k, 90.0);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let full = !self.words.trim().is_empty();
+                    let full = ready && !(self.words.trim().is_empty() && self.clips.ready.is_empty());
                     go |= round(ui, p, ic::ARROW_UP, "Send", full).clicked();
                     ui.add_space(4.0);
                     if guest {
                         // the bar on top has it
                     } else if mood == Mood::Paused {
                         if icon_btn(ui, p, ic::PLAY, "Resume").clicked() {
-                            self.core.act(Do::Pause(false));
+                            self.line().act(Do::Pause(false));
                         }
                         say(ui, "Paused", reg(13.0), p.muted);
                     } else if mood != Mood::Solved && icon_btn(ui, p, ic::PAUSE, "Pause").clicked() {
-                        self.core.act(Do::Pause(true));
+                        self.line().act(Do::Pause(true));
                     }
                     if go && full {
                         let t = std::mem::take(&mut self.words).trim().to_owned();
-                        self.core.act(if to_friend { Do::Chat(t) } else { Do::Tell(t) });
+                        let clips = std::mem::take(&mut self.clips.ready);
+                        self.line().act(match clips.is_empty() {
+                            false => Do::Show(t, clips, !to_friend),
+                            _ if to_friend => Do::Chat(t),
+                            _ => Do::Tell(t),
+                        });
                         ui.memory_mut(|m| m.request_focus(id));
                     }
                 });

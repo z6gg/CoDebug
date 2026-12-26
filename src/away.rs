@@ -93,7 +93,7 @@ pub fn ask(j: &Judge, a: &Ask, s: &Scene) -> Result<Case, String> {
     let (tx, rx) = unbounded_channel();
     let agent = Agent::alone(j.kind, &j.exe, &dir, &j.tune, tx)?;
     let tag = data_encoding::HEXLOWER.encode(&crate::net::fresh());
-    agent.send(Cmd::Prompt(words(a, s, &tag)));
+    agent.send(Cmd::Prompt(words(a, s, &tag), vec![]));
     Ok(Case { id: a.id.clone(), title: a.title.clone(), agent, rx })
 }
 

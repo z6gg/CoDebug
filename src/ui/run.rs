@@ -83,7 +83,7 @@ impl App {
                     let from = o.lines.len().saturating_sub(120);
                     let t = format!("Output of `{}`:\n```\n{}\n```", j.title, o.lines[from..].join("\n"));
                     drop(o);
-                    self.core.act(if mine { Do::Tell(t) } else { Do::Chat(t) });
+                    self.line().act(if mine { Do::Tell(t) } else { Do::Chat(t) });
                     self.tell("Sent", now);
                 }
                 swap(ui, egui::Id::unique("run-word"), over, 6.0, p.still, |ui| match over {

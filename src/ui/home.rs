@@ -128,10 +128,12 @@ impl App {
     }
 
     /// Where the agent works. With full access that can be the whole PC.
-    fn folder_chip(&mut self, ui: &mut Ui, p: &Pal) {
-        let (full, whole) = (self.cfg.access == Access::Full, self.whole());
+    pub fn folder_chip(&mut self, ui: &mut Ui, p: &Pal) {
+        let far = self.cfg.remote;
+        let (full, whole) = (self.cfg.access == Access::Full && !far, self.whole());
         let icon = if whole { ic::DESKTOP } else { ic::FOLDER };
-        let name = self.place().unwrap_or("Choose folder".into());
+        let none = if far { "Folder on this PC" } else { "Choose folder" };
+        let name = self.place().unwrap_or(none.into());
         let c = chip(ui, p, icon, &name, full);
         if full {
             menu(ui, &c, |ui| {
@@ -144,7 +146,11 @@ impl App {
             });
             return;
         }
-        let tip = if self.folder().is_some() { &self.cfg.dir } else { "The project you want to work on" };
+        let tip = match self.folder() {
+            Some(_) => self.cfg.dir.as_str(),
+            None if far => "Your agent can use this PC too. Pick a folder for it, or leave it",
+            None => "The project you want to work on",
+        };
         if c.on_hover_text(format!("{tip}\nYou can also drop a folder on the window")).clicked() {
             self.choose_folder();
         }

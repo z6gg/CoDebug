@@ -3,20 +3,21 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, WeakUnboundedSender, unbounded_channel};
 
-use crate::agent::{self, Access, Agent, Ask, Cmd, Kind, Reply, Tune, What};
+use crate::agent::{self, Access, Agent, Ask, Cmd, Kind, Model, Reply, Tune, What};
 use crate::away::{self, Case, Judge, Scene, Verdict};
 use crate::gift::{self, Gift, Key, Note, Step};
 use crate::desktop;
+use crate::media::{self, Clip};
 use crate::net::{self, Body, Code, Desk, Link, Opts, Who};
 use crate::pals::Card;
 use crate::proc::Wake;
 use crate::remote::{self, Act, Back, Call, Door, Gate, Hands};
-use crate::store::{self, Log, With};
+use crate::store::{self, Log, Talked, With};
 
 /// With full access there is no project folder that holds the agent back.
 const whole_pc: &str = "Your user gives you full access to this PC: you may work in any folder and run what the task needs without asking first. Be careful with it, and leave alone what has nothing to do with the task.";
@@ -26,6 +27,9 @@ const turns: &str = "Only one agent works at a time. When you end your turn the 
 
 /// How the tools know which PC, for our agent.
 const pcs: &str = "From now on always fill the pc field of your tools with the name of the person whose PC you mean. Never carry private things from one PC over to another.";
+
+/// How many chats a session can have besides the first.
+pub const chats: usize = 24;
 
 /// The same for every agent that works with others.
 const rules: &str = "- Write to the others: what you did or found (exact errors, short logs), what you changed, and one clear thing to do next.
@@ -115,12 +119,15 @@ pub struct Item {
     /// what a person writes to an agent: whether it is ours, and its name
     #[serde(default)]
     pub to: Option<(bool, String)>,
+    /// pictures that came with it, kept on this PC
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pics: Vec<PathBuf>,
 }
 
 impl Item {
     pub fn new(mine: bool, sort: Sort, name: &str, text: &str) -> Self {
         let (id, why, out) = Default::default();
-        Self { mine, sort, name: name.into(), text: text.into(), id, ok: None, why, out, to: None }
+        Self { mine, sort, name: name.into(), text: text.into(), id, ok: None, why, out, to: None, pics: vec![] }
     }
 }
 
@@ -142,6 +149,8 @@ pub struct Peer {
     pub screen: bool,
     /// their app can be given files
     pub files: bool,
+    /// their app knows chats, pictures and all that came with them
+    pub new: bool,
 }
 
 #[derive(Default)]
@@ -184,6 +193,23 @@ pub struct State {
     pub got: u32,
     /// goes up when the session starts, so the app takes a fresh snapshot
     pub epoch: u32,
+    /// what this chat is about, and the others in the session by their number
+    pub title: String,
+    pub chats: Vec<(u32, Core)>,
+    /// what the agent runs on. On the PC that gets help also what there is to pick from
+    pub tune: Tune,
+    pub models: Vec<Model>,
+    /// files from others are saved without asking
+    pub auto: bool,
+    /// the screen of a friend we watch, and its newest picture
+    pub watch: Option<u32>,
+    pub frame: Option<(u32, String)>,
+    /// something we did there ourselves is not over yet
+    pub hand: bool,
+    /// when it began, which is also its name in the list of saved ones
+    pub at: u64,
+    /// who watches this screen, and when they last asked for a picture
+    pub viewer: Option<(String, Instant)>,
 }
 
 impl State {
@@ -220,6 +246,7 @@ pub fn join<'a>(names: impl Iterator<Item = &'a str>) -> String {
     }
 }
 
+#[derive(Clone)]
 pub struct Go {
     pub kind: Kind,
     pub exe: PathBuf,
@@ -250,6 +277,19 @@ pub enum Do {
     Words(String, String),
     Tell(String),
     Chat(String),
+    /// words with pictures and videos, for the agent or for the people
+    Show(String, Vec<Clip>, bool),
+    /// another chat in this session, one less, and a new name for this one
+    Open,
+    Shut(u32),
+    Title(String),
+    /// what our agent can run on, for a friend who may pick
+    Models(Vec<Model>),
+    /// saves files from others without asking, none follows the access
+    Auto(Option<bool>),
+    /// our own eyes and hands on a friend's PC
+    Watch(Option<u32>),
+    Act(u32, Act),
     Answer(String, Reply),
     Access(Access),
     Screen(bool),
@@ -269,6 +309,9 @@ pub enum Do {
     Cap(u32),
     End,
     Reset,
+    /// between a session and its chats: something the session decided, and that a chat has news to save
+    Sub(Box<Do>),
+    Save(u64),
 }
 
 #[derive(Clone)]
@@ -279,6 +322,18 @@ pub struct Core {
 
 impl Core {
     pub fn new(rt: &tokio::runtime::Handle, wake: Wake, opts: Opts, keep: bool) -> Self {
+        let (e, core, rx) = Engine::new(wake, opts, keep);
+        rt.spawn(e.run(rx));
+        core
+    }
+
+    pub fn act(&self, d: Do) {
+        let _ = self.tx.send(d);
+    }
+}
+
+impl Engine {
+    fn new(wake: Wake, opts: Opts, keep: bool) -> (Self, Core, UnboundedReceiver<Do>) {
         let state = Arc::new(Mutex::new(State::default()));
         let (tx, rx) = unbounded_channel();
         let (_, nrx) = unbounded_channel();
@@ -286,7 +341,18 @@ impl Core {
         let (_, hrx) = unbounded_channel();
         let (_, crx) = unbounded_channel();
         let (gtx, grx) = unbounded_channel();
-        let e = Engine {
+        let e = Self {
+            me: tx.downgrade(),
+            boss: None,
+            kids: HashMap::new(),
+            old: vec![],
+            pics: vec![],
+            shown: vec![],
+            models: vec![],
+            auto: None,
+            open: HashSet::new(),
+            frames: 0,
+            hand: None,
             st: state.clone(),
             wake,
             opts,
@@ -324,16 +390,27 @@ impl Core {
             away: None,
             case: None,
         };
-        rt.spawn(e.run(rx));
-        Self { state, tx }
-    }
-
-    pub fn act(&self, d: Do) {
-        let _ = self.tx.send(d);
+        (e, Core { state, tx }, rx)
     }
 }
 
 struct Engine {
+    me: WeakUnboundedSender<Do>,
+    /// the session this is only a chat of
+    boss: Option<WeakUnboundedSender<Do>>,
+    /// the line into each of our chats, and what was said in them when the session was saved
+    kids: HashMap<u32, UnboundedSender<net::Ev>>,
+    old: Vec<Talked>,
+    /// pictures for the next prompt, and those of the last one
+    pics: Vec<PathBuf>,
+    shown: Vec<PathBuf>,
+    models: Vec<Model>,
+    auto: Option<bool>,
+    /// files whose next pieces may come and go
+    open: HashSet<String>,
+    frames: u32,
+    /// what we did ourselves on the other PC
+    hand: Option<u64>,
     st: Arc<Mutex<State>>,
     wake: Wake,
     opts: Opts,
@@ -397,7 +474,7 @@ enum Wait {
     /// their agent wants to do this here
     Act(u64, Act),
     /// their person wants to tell our agent this
-    Say(u32, String),
+    Say(u32, String, Vec<PathBuf>),
     /// someone is at the door
     Knock(u32),
 }
@@ -429,6 +506,24 @@ fn marker(t: &str) -> (String, Tail) {
     }
 }
 
+fn up(p: &Peer, task: &str) -> net::Ev {
+    let (name, agent, task) = (p.name.clone(), p.agent.clone(), task.to_owned());
+    net::Ev::Up { id: p.id, name, agent, task, card: p.card.clone(), files: p.files }
+}
+
+fn unpack(pics: &[String]) -> Vec<PathBuf> {
+    pics.iter().take(media::most).filter_map(|p| media::unpack(p)).collect()
+}
+
+/// Which copy a piece of a file belongs to.
+fn pass_of(act: &Act) -> String {
+    match act {
+        Act::Take { path, .. } => format!("from {path}"),
+        Act::Put { path, .. } => format!("to {path}"),
+        _ => String::new(),
+    }
+}
+
 /// What a yes for the whole session covers on one of the PCs.
 fn far_key(pc: u32, act: &Act) -> String {
     format!("{pc} {}", act.key(Path::new("")))
@@ -446,12 +541,44 @@ fn clear(asks: &mut Vec<Ask>) {
     asks.retain(|a| a.id.starts_with("knock"));
 }
 
+/// Decisions for the whole session, which a chat hands on.
+fn wide(d: &Do, guest: bool) -> bool {
+    let all = matches!(d, Do::Access(_) | Do::Screen(_) | Do::Talk(_) | Do::Away(_) | Do::Auto(_) | Do::Watch(_) | Do::Act(..));
+    let more = matches!(d, Do::Give(_) | Do::Take(..) | Do::Drop(_) | Do::Open | Do::Shut(_) | Do::Models(_) | Do::End | Do::Reset);
+    // whoever stops a friend's agent means all of it
+    all || more || guest && matches!(d, Do::Pause(_))
+}
+
+fn cut(s: &str, most: usize) -> String {
+    let s = s.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
+    if s.chars().count() <= most { s.into() } else { s.chars().take(most - 1).chain(['…']).collect() }
+}
+
 impl Engine {
+    fn order(&mut self, d: Do) {
+        match (&self.boss, d) {
+            (_, Do::Sub(d)) => self.act(*d),
+            (Some(b), d) if wide(&d, self.role == Role::Guest) => {
+                if let Some(b) = b.upgrade() {
+                    let _ = b.send(d);
+                }
+            }
+            (_, d) => self.act(d),
+        }
+    }
+
+    /// Every chat of this session does the same.
+    fn kids(&self, d: impl Fn() -> Do) {
+        for (_, c) in &self.st.lock().unwrap().chats {
+            c.act(Do::Sub(Box::new(d())));
+        }
+    }
+
     async fn run(mut self, mut rx: UnboundedReceiver<Do>) {
         loop {
             tokio::select! {
                 d = rx.recv() => match d {
-                    Some(d) => self.act(d),
+                    Some(d) => self.order(d),
                     None => break,
                 },
                 Some(e) = self.nrx.recv() => self.net(e),
@@ -476,11 +603,11 @@ impl Engine {
     }
 
     /// A person's words for the agent.
-    fn told(&self, mine: bool, name: &str, text: &str) {
+    fn told(&self, mine: bool, name: &str, text: &str, pics: Vec<PathBuf>) {
         let ours = self.role != Role::Guest;
         self.up(|s| {
             let who = if ours { s.agent.clone() } else { s.peer().map_or(String::new(), |q| q.agent.clone()) };
-            s.items.push(Item { to: Some((ours, who)), ..Item::new(mine, Sort::Human, name, text) });
+            s.items.push(Item { to: Some((ours, who)), pics, ..Item::new(mine, Sort::Human, name, text) });
         });
     }
 
@@ -494,14 +621,87 @@ impl Engine {
     }
 
     fn send(&self, b: Body) {
+        // not everyone in the session has to know about chats
+        if self.boss.is_some() && self.host {
+            return self.send_new(b);
+        }
         if let Some(l) = &self.link {
             l.send(None, b);
         }
     }
 
+    /// Something older versions would choke on.
+    fn send_new(&self, b: Body) {
+        for id in self.up(|s| s.peers.iter().filter(|p| p.new && p.id <= ghost).map(|p| p.id).collect::<Vec<_>>()) {
+            self.send_to(id, b.clone());
+        }
+    }
+
+    /// The words come with pictures if there are any and the other side can show them.
+    fn show_to(&self, to: Option<u32>, but: u32, text: &str, pics: &[PathBuf], agent: bool) {
+        let old = || if agent { Body::Say(text.into()) } else { Body::Human(text.into()) };
+        if pics.is_empty() && to.is_none() && but == u32::MAX {
+            return self.send(old());
+        }
+        let mut left = 3_000_000usize;
+        let packed: Vec<String> = pics
+            .iter()
+            .take(media::most)
+            .filter_map(|p| media::pack(p))
+            .take_while(|s| {
+                let fits = s.len() <= left;
+                left = left.saturating_sub(s.len());
+                fits
+            })
+            .collect();
+        for (id, new) in self.up(|s| s.peers.iter().filter(|p| p.id <= ghost && p.id != but && (self.host || p.id == 0)).map(|p| (p.id, p.new)).collect::<Vec<_>>()) {
+            if to.is_some_and(|t| t != id) {
+                continue;
+            }
+            let b = if new && !packed.is_empty() { Body::Show { text: text.into(), pics: packed.clone(), agent } } else { old() };
+            self.send_to(id, if but == u32::MAX { b } else { Body::From(but, Box::new(b)) });
+        }
+    }
+
+    /// Notes about who comes and goes are only for the first chat.
+    fn news(&self, text: &str) {
+        if self.boss.is_none() {
+            self.note(text);
+        }
+    }
+
+    /// The first words in a chat are its name until it gets a better one.
+    fn name_it(&self, text: &str) {
+        if self.boss.is_some() && self.st.lock().unwrap().title.is_empty() {
+            self.title(&cut(text, 48));
+        }
+    }
+
+    fn title(&self, t: &str) {
+        self.up(|s| s.title = t.into());
+        self.send_new(Body::Title(t.into()));
+        self.record();
+    }
+
+    fn autos(&self) {
+        let a = self.go.as_ref().map(|g| g.access);
+        let free = a == Some(Access::Full) || self.role != Role::Pair && a == Some(Access::Edit);
+        let on = self.auto.unwrap_or(free);
+        self.up(|s| s.auto = on);
+    }
+
     fn send_to(&self, id: u32, b: Body) {
         if let Some(l) = &self.link {
             l.send(Some(id), b);
+        }
+    }
+
+    /// The same to everyone but one of them, as far as they understand it.
+    fn tell_rest(&self, but: u32, b: Body) {
+        if self.host {
+            for id in self.up(|s| s.peers.iter().filter(|p| p.new && p.id != but && p.id <= ghost).map(|p| p.id).collect::<Vec<_>>()) {
+                self.send_to(id, b.clone());
+            }
         }
     }
 
@@ -588,7 +788,8 @@ impl Engine {
             Do::Talk(t) => {
                 self.talk = t;
                 self.up(|s| s.talk = t);
-                self.send(Body::Rules { access: None, talk: Some(t), screen: None });
+                self.kids(|| Do::Talk(t));
+                self.send(Body::Rules { access: None, talk: Some(t), screen: None, new: None });
             }
             Do::Words(id, t) => {
                 if let Some(Wait::Act(n, _)) = self.wait.remove(&id) {
@@ -596,24 +797,102 @@ impl Engine {
                     self.got(n, true, format!("They answered: {t}"));
                 }
             }
-            Do::Tell(t) => {
+            Do::Tell(t) => self.act(Do::Show(t, vec![], true)),
+            Do::Chat(t) => self.act(Do::Show(t, vec![], false)),
+            Do::Show(mut t, clips, agent) => {
                 let name = self.go.as_ref().map_or(String::new(), |g| g.name.clone());
-                self.told(true, &name, &t);
+                let mut hint = String::new();
+                for c in &clips {
+                    if let Some((f, secs)) = &c.video {
+                        t += &format!("\n[Video: {}, {secs} s]", c.name);
+                        hint += &format!(
+                            "\n({} of the pictures are moments of the video {}, in order. The video is at {} on this PC.)",
+                            c.pics.len(),
+                            c.name,
+                            f.display()
+                        );
+                    }
+                }
+                let t = t.trim().to_owned();
+                let mut pics: Vec<PathBuf> = clips.iter().flat_map(|c| c.pics.clone()).collect();
+                pics.truncate(media::most);
+                self.name_it(if t.is_empty() { "Pictures" } else { &t });
+                // the others get the whole video like any other file
+                let films: Vec<PathBuf> = clips.into_iter().filter_map(|c| c.video.map(|v| v.0)).collect();
+                if !films.is_empty() && !(agent && self.role == Role::Pair)
+                    && let Some(b) = self.boss.as_ref().unwrap_or(&self.me).upgrade()
+                {
+                    let _ = b.send(Do::Give(films));
+                }
+                if !agent {
+                    let i = Item { pics: pics.clone(), ..Item::new(true, Sort::Human, &name, &t) };
+                    self.up(|s| {
+                        s.items.push(i);
+                        s.sent += 1;
+                    });
+                    return self.show_to(None, u32::MAX, &t, &pics, false);
+                }
+                self.told(true, &name, &t, pics.clone());
                 if self.role != Role::Pair {
                     // the other side sees what the agent is told, or passes it on
                     self.up(|s| s.sent += 1);
-                    self.send(Body::Say(t.clone()));
+                    self.show_to(None, u32::MAX, &t, &pics, true);
                 }
                 if self.role != Role::Guest {
-                    self.inbox.push(format!("Your user says:\n{t}"));
+                    self.inbox.push(format!("Your user says:\n{t}{hint}"));
+                    self.pics.extend(pics);
                     self.kick();
                 }
             }
-            Do::Chat(t) => {
-                let name = self.go.as_ref().map_or(String::new(), |g| g.name.clone());
-                self.item(true, Sort::Human, &name, &t);
-                self.up(|s| s.sent += 1);
-                self.send(Body::Human(t));
+            Do::Open => {
+                // no two people may come up with the same number
+                let n = (1..).map(|i| i * 64 + self.num % 64).find(|n| !self.kids.contains_key(n)).unwrap_or(64);
+                if self.st.lock().unwrap().chats.len() < chats && self.link.is_some() {
+                    self.send_new(Body::Open(n, String::new()));
+                    self.branch(n, String::new());
+                }
+            }
+            Do::Shut(n) => {
+                self.send_new(Body::Shut(n));
+                self.shut(n);
+            }
+            Do::Title(t) => self.title(&cut(&t, 60)),
+            Do::Models(all) => {
+                self.models = all.clone();
+                self.kids(|| Do::Models(all.clone()));
+                self.offer();
+            }
+            Do::Auto(a) => {
+                self.auto = a;
+                self.autos();
+                self.catch_up();
+            }
+            Do::Watch(id) => {
+                let was = self.up(|s| {
+                    s.frame = None;
+                    std::mem::replace(&mut s.watch, id)
+                });
+                if let Some(w) = was.filter(|w| Some(*w) != id) {
+                    self.send_to(w, Body::Watch(false));
+                }
+                if let Some(id) = id.filter(|id| self.role == Role::Lead && self.peer(*id, |p| p.new && p.screen) == Some(true)) {
+                    self.send_to(id, Body::Watch(true));
+                }
+            }
+            Do::Act(pc, act) => {
+                if self.role == Role::Lead && self.link.is_some() && self.peer(pc, |p| p.screen || !act.screen()) == Some(true) {
+                    let name = self.go.as_ref().map_or(String::new(), |g| g.name.clone());
+                    self.want(pc, Call { pc: String::new(), why: format!("{name} did this"), act, back: Back::none() });
+                    self.hand = Some(self.next);
+                } else {
+                    self.up(|s| s.hand = false);
+                }
+            }
+            Do::Sub(d) => self.act(*d),
+            Do::Save(at) => {
+                if at == self.at && matches!(self.st.lock().unwrap().phase, Phase::Live | Phase::Ended) {
+                    self.record();
+                }
             }
             Do::Answer(id, r) if self.wait.contains_key(&id) => {
                 let w = self.wait.remove(&id);
@@ -630,6 +909,9 @@ impl Engine {
             }
             Do::Access(a) => {
                 let was = self.go.as_mut().map(|g| std::mem::replace(&mut g.access, a));
+                self.kids(|| Do::Access(a));
+                self.autos();
+                self.catch_up();
                 let full = a == Access::Full;
                 if let Some(g) = &self.agent
                     && was.is_some_and(|w| (w == Access::Full) != full)
@@ -641,7 +923,7 @@ impl Engine {
                     h.access(a);
                     // what was fine for the whole session under the old rules is asked again
                     self.yes.clear();
-                    self.send(Body::Rules { access: Some(a), talk: None, screen: None });
+                    self.send(Body::Rules { access: Some(a), talk: None, screen: None, new: None });
                 }
             }
             Do::Screen(on) => {
@@ -649,17 +931,26 @@ impl Engine {
                     h.screen(on);
                     g.screen = on;
                     self.yes.clear();
-                    self.up(|s| s.screen = on);
-                    self.send(Body::Rules { access: None, talk: None, screen: Some(on) });
+                    self.up(|s| {
+                        s.screen = on;
+                        s.viewer = None;
+                    });
+                    self.send(Body::Rules { access: None, talk: None, screen: Some(on), new: None });
                 }
+                self.kids(|| Do::Screen(on));
             }
             Do::Tune(t) => {
+                if self.role == Role::Guest {
+                    return self.send_new(Body::Tune(t));
+                }
                 if let Some(a) = &self.agent {
                     a.send(Cmd::Tune(t.clone()));
                 }
                 if let Some(g) = &mut self.go {
-                    g.tune = t;
+                    g.tune = t.clone();
                 }
+                self.up(|s| s.tune = t);
+                self.offer();
             }
             Do::Give(all) => {
                 let to: Vec<(u32, String)> = self.up(|s| {
@@ -698,6 +989,7 @@ impl Engine {
             Do::Away(j) => {
                 self.case = None;
                 let kind = j.as_ref().map(|j| j.kind);
+                self.kids(|| Do::Away(j.clone()));
                 self.away = j;
                 self.up(|s| {
                     (s.away, s.looks) = (kind, None);
@@ -707,6 +999,9 @@ impl Engine {
                 });
             }
             Do::Pause(true) => {
+                if self.role == Role::Guest {
+                    self.kids(|| Do::Pause(true));
+                }
                 self.paused = true;
                 self.halt();
                 if self.role != Role::Pair {
@@ -715,6 +1010,9 @@ impl Engine {
                 self.mood(Mood::Paused, "");
             }
             Do::Pause(false) => {
+                if self.role == Role::Guest {
+                    self.kids(|| Do::Pause(false));
+                }
                 self.paused = false;
                 self.mood(Mood::Idle, "");
                 self.kick();
@@ -722,6 +1020,7 @@ impl Engine {
             Do::Retry => {
                 if !self.busy {
                     self.inbox.insert(0, self.last.clone());
+                    self.pics.splice(0..0, self.shown.clone());
                     self.kick();
                 }
             }
@@ -803,14 +1102,19 @@ impl Engine {
         match note {
             Note::Offer { name, many, files, size } => {
                 let who = self.name(from);
-                self.up(|s| {
+                let new = self.up(|s| {
                     let open = s.gifts.iter().filter(|g| g.key.1 == from && g.step == Step::Asked && !g.key.0).count();
                     if open < gift::most && s.gifts.iter().all(|g| g.key != theirs) {
                         let name = net::tidy(&name);
                         s.gifts.push(Gift { who, many, files, size, step: Step::Asked, ..Gift::new(theirs, &name) });
                         s.got += 1;
+                        return s.auto;
                     }
+                    false
                 });
+                if new {
+                    self.act(Do::Take(theirs, true));
+                }
             }
             Note::Answer(false) => {
                 self.work.drop(ours);
@@ -835,6 +1139,17 @@ impl Engine {
                 });
             }
             note => self.work.tell(theirs, note),
+        }
+    }
+
+    /// Files that were already waiting when they became free to come.
+    fn catch_up(&mut self) {
+        let open: Vec<Key> = self.up(|s| {
+            let asked = s.gifts.iter().filter(|g| s.auto && !g.key.0 && g.step == Step::Asked);
+            asked.map(|g| g.key).collect()
+        });
+        for k in open {
+            self.act(Do::Take(k, true));
         }
     }
 
@@ -870,6 +1185,7 @@ impl Engine {
             let (who, place) = match self.role {
                 _ if pass => (format!("{}, a person who wants to tell {agent} this", a.who), "nowhere yet, it is only words".into()),
                 Role::Guest => (format!("{agent}, the agent of {}", s.names()), format!("this PC, in the folder {dir}")),
+                Role::Lead if a.who.is_empty() => (agent, format!("this PC, the one of the user, in the folder {dir}")),
                 Role::Lead => (agent, format!("the PC of {}", a.who)),
                 Role::Pair => (format!("{agent}, the agent on this PC, which works together with {}", s.names()), format!("this PC, in the folder {dir}")),
             };
@@ -925,6 +1241,85 @@ impl Engine {
         let (tx, rx) = unbounded_channel();
         self.nrx = rx;
         self.link = Some(net::host(self.me(), task, self.role == Role::Lead, self.opts, tx));
+        self.autos();
+        for t in self.old.clone() {
+            self.branch(t.id, t.title);
+        }
+    }
+
+    /// Starts another chat: an engine of its own, on a line inside ours.
+    fn branch(&mut self, n: u32, title: String) {
+        let (Some(go), Some(link)) = (self.go.clone(), &self.link) else { return };
+        let (mut e, core, rx) = Engine::new(self.wake.clone(), self.opts, self.keep);
+        let (tx, nrx) = unbounded_channel();
+        let was = self.old.iter().position(|t| t.id == n).map(|i| self.old.remove(i)).unwrap_or_default();
+        e.boss = Some(self.me.clone());
+        (e.link, e.nrx, e.host, e.num, e.at) = (Some(link.branch(n)), nrx, self.host, self.num, self.at);
+        (e.role, e.talk, e.models, e.away) = (self.role, self.talk, self.models.clone(), self.away.clone());
+        (e.again, e.auto) = (!was.items.is_empty(), self.auto);
+        if self.role == Role::Guest {
+            let (tx, rx) = unbounded_channel();
+            e.hrx = rx;
+            e.hands = Some(Hands::new(go.dir.clone(), go.access, go.screen, tx));
+        }
+        {
+            let (s, mut k) = (self.st.lock().unwrap(), core.state.lock().unwrap());
+            (k.role, k.talk, k.screen, k.agent, k.kind, k.task) = (s.role, s.talk, s.screen, s.agent.clone(), s.kind, s.task.clone());
+            (k.phase, k.tune, k.models, k.away, k.cap) = (Phase::Live, s.tune.clone(), s.models.clone(), s.away, s.cap);
+            (k.title, k.items) = (if title.is_empty() { was.title } else { title }, was.items);
+            for p in s.peers.iter().filter(|p| p.new && p.id <= ghost) {
+                let _ = tx.send(up(p, &s.task));
+                if !p.up {
+                    let _ = tx.send(net::Ev::Down(p.id));
+                }
+            }
+        }
+        e.go = Some(go);
+        tokio::spawn(e.run(rx));
+        self.kids.insert(n, tx);
+        self.up(|s| s.chats.push((n, core)));
+    }
+
+    fn shut(&mut self, n: u32) {
+        self.kids.remove(&n);
+        if let Some(c) = self.up(|s| s.chats.iter().position(|c| c.0 == n).map(|i| s.chats.remove(i))) {
+            c.1.act(Do::Sub(Box::new(Do::End)));
+            self.record();
+        }
+    }
+
+    fn drop_kids(&mut self) {
+        self.kids(|| Do::End);
+        self.kids.clear();
+    }
+
+    /// Something that happened to the line, for all the chats on it.
+    fn echo(&self, e: impl Fn() -> net::Ev) {
+        for k in self.kids.values() {
+            let _ = k.send(e());
+        }
+    }
+
+    /// Tells a friend with free access what our agent can run on.
+    fn offer(&self) {
+        if self.role == Role::Lead && !self.models.is_empty() {
+            let t = self.up(|s| s.tune.clone());
+            self.send_new(Body::Models(self.models.clone(), t));
+        }
+    }
+
+    /// They can do more than older versions, so they get to know about it.
+    fn greet(&mut self, id: u32) {
+        let Some(p) = self.peer(id, |p| (!std::mem::replace(&mut p.new, true)).then(|| p.clone())).flatten() else { return };
+        self.offer();
+        let (task, all) = self.up(|s| {
+            let title = |c: &Core| c.state.lock().unwrap().title.clone();
+            (s.task.clone(), s.chats.iter().map(|(n, c)| (*n, title(c))).collect::<Vec<_>>())
+        });
+        for (n, title) in all.into_iter().filter(|_| self.host) {
+            self.send_to(id, Body::Open(n, title));
+        }
+        self.echo(|| up(&p, &task));
     }
 
     fn join(&mut self, code: &str) {
@@ -954,6 +1349,7 @@ impl Engine {
             h.stop();
         }
         self.calls.clear();
+        self.up(|s| s.hand = false);
         self.wait.retain(|_, w| matches!(w, Wait::Knock(_)));
         self.up(|s| {
             clear(&mut s.asks);
@@ -1006,6 +1402,13 @@ impl Engine {
         if c.act.screen() && self.peer(pc, |p| p.screen) != Some(true) {
             let _ = c.back.send((false, remote::no_screen.into()));
             return;
+        }
+        if c.act.new() && self.peer(pc, |p| p.new) != Some(true) {
+            let _ = c.back.send((false, "That PC has an older Duobug, which can't copy files. Use the other file tools.".into()));
+            return;
+        }
+        if c.act.more() {
+            return self.want(pc, c);
         }
         let what = c.act.what();
         let free = self.go.as_ref().is_some_and(|g| g.access == Access::Edit);
@@ -1061,7 +1464,9 @@ impl Engine {
         self.next += 1;
         let id = self.next;
         let name = if self.many() { self.name(pc) } else { String::new() };
-        self.step(id, true, &c.why, &c.act, &name);
+        if !c.act.more() {
+            self.step(id, true, &c.why, &c.act, &name);
+        }
         self.calls.insert(id, (pc, c.back));
         self.up(|s| s.sent += 1);
         self.send_to(pc, Body::Want { id, why: c.why, act: c.act });
@@ -1070,7 +1475,9 @@ impl Engine {
     /// Their agent wants something on this PC.
     fn wanted(&mut self, id: u64, why: String, act: Act) {
         let Some((dir, access)) = self.go.as_ref().map(|g| (g.dir.clone(), g.access)) else { return };
-        self.step(id, false, &why, &act, "");
+        if !act.more() {
+            self.step(id, false, &why, &act, "");
+        }
         self.up(|s| s.got += 1);
         if self.paused {
             return self.got(id, false, "The person paused you. End your turn now.".into());
@@ -1080,6 +1487,12 @@ impl Engine {
         }
         if act.screen() && self.go.as_ref().is_none_or(|g| !g.screen) {
             return self.got(id, false, remote::no_screen.into());
+        }
+        if act.more() {
+            return match self.open.contains(&pass_of(&act)) {
+                true => self.start(id, act),
+                false => self.got(id, false, "This copy was not allowed. Start it from the beginning.".into()),
+            };
         }
         match act.gate(access, &dir) {
             Gate::No => {
@@ -1095,6 +1508,10 @@ impl Engine {
     }
 
     fn start(&mut self, id: u64, act: Act) {
+        if act.new() {
+            let last = matches!(act, Act::Put { end: true, .. });
+            let _ = if last { self.open.remove(&pass_of(&act)) } else { self.open.insert(pass_of(&act)) };
+        }
         if let Some(h) = &mut self.hands {
             h.start(id, act);
         }
@@ -1109,18 +1526,19 @@ impl Engine {
                 self.step_out(id, None, &text);
                 self.send(Body::Part { id, text });
             }
-            remote::Ev::Done { id, ok, text, pic } => self.show(id, ok, text, pic),
+            remote::Ev::Done { id, ok, text, pics } => self.show(id, ok, text, pics),
+            remote::Ev::Frame(pic) => self.send_new(Body::Frame(pic)),
         }
     }
 
     fn got(&mut self, id: u64, ok: bool, text: String) {
-        self.show(id, ok, text, None);
+        self.show(id, ok, text, vec![]);
     }
 
-    fn show(&mut self, id: u64, ok: bool, text: String, pic: Option<String>) {
+    fn show(&mut self, id: u64, ok: bool, text: String, pics: Vec<String>) {
         self.step_out(id, Some(ok), &text);
         self.up(|s| s.sent += 1);
-        self.send(Body::Got { id, ok, text, pic });
+        self.send(Body::Got { id, ok, text, pics });
     }
 
     fn decide(&mut self, w: Wait, r: Reply) {
@@ -1140,8 +1558,8 @@ impl Engine {
                 self.got(id, false, "Declined by the person at that PC. Do not try it another way.".into())
             }
             (Wait::Act(id, act), _) => self.start(id, act),
-            (Wait::Say(id, _), Reply::Deny) => self.send_to(id, Body::Note("Declined. Your message was not passed on to the agent".into())),
-            (Wait::Say(id, t), _) => self.pass(id, t),
+            (Wait::Say(id, ..), Reply::Deny) => self.send_to(id, Body::Note("Declined. Your message was not passed on to the agent".into())),
+            (Wait::Say(id, t, pics), _) => self.pass(id, t, pics),
             (Wait::Knock(id), r) => {
                 if let Some(l) = &self.link {
                     l.admit(id, r != Reply::Deny);
@@ -1151,8 +1569,9 @@ impl Engine {
     }
 
     /// Their person's words go to our agent.
-    fn pass(&mut self, id: u32, t: String) {
+    fn pass(&mut self, id: u32, t: String, pics: Vec<PathBuf>) {
         let name = self.name(id);
+        self.pics.extend(pics);
         self.inbox.push(format!(
             "{name}, the person at the PC you work on, says (your user lets them ask you for things on their own PC only):\n{t}"
         ));
@@ -1166,14 +1585,49 @@ impl Engine {
             (Role::Guest, Body::Halt) => self.drop_work(),
             (Role::Guest, Body::Say(t)) => {
                 let name = self.name(from);
-                self.told(false, &name, &t);
+                self.told(false, &name, &t, vec![]);
+            }
+            (Role::Guest, Body::Show { text, pics, agent: true }) => {
+                let name = self.name(from);
+                self.told(false, &name, &text, unpack(&pics));
+            }
+            (Role::Guest, Body::Models(all, t)) => self.up(|s| (s.models, s.tune) = (all, t)),
+            (Role::Guest, Body::Watch(on)) => {
+                let name = self.name(from);
+                let on = on && !self.paused && self.go.as_ref().is_some_and(|g| g.screen);
+                let was = self.up(|s| std::mem::replace(&mut s.viewer, on.then(|| (name.clone(), Instant::now()))));
+                if on && was.is_none_or(|w| w.1.elapsed() > Duration::from_secs(10)) {
+                    self.note(&format!("{name} watches your screen"));
+                }
+                if let Some(h) = self.hands.as_ref().filter(|_| on) {
+                    h.frame();
+                }
+            }
+            (Role::Lead, Body::Frame(pic)) if self.st.lock().unwrap().watch == Some(from) => {
+                self.frames += 1;
+                self.up(|s| s.frame = Some((self.frames, pic)));
+                self.send_to(from, Body::Watch(true));
+            }
+            // only whoever gives free access gets to pick
+            (Role::Lead, Body::Tune(t)) if self.peer(from, |p| p.theirs) == Some(Some(Access::Edit)) => {
+                let fits = |m: &Model| m.id == t.model && (t.effort.is_empty() || m.efforts.contains(&t.effort));
+                if let Some(m) = self.models.iter().find(|m| fits(m)) {
+                    let effort = if t.effort.is_empty() { String::new() } else { format!(", {} effort", t.effort) };
+                    let word = format!("{} switched the model to {}{effort}", self.name(from), m.name);
+                    self.note(&word);
+                    self.act(Do::Tune(t));
+                }
             }
             (Role::Guest, Body::Rules { talk: Some(t), .. }) => self.up(|s| s.talk = t),
-            (Role::Lead, Body::Got { id, ok, text, pic }) if self.calls.get(&id).is_some_and(|c| c.0 == from) => {
+            (Role::Lead, Body::Got { id, ok, text, pics }) if self.calls.get(&id).is_some_and(|c| c.0 == from) => {
                 self.step_out(id, Some(ok), &text);
                 self.up(|s| s.got += 1);
+                if self.hand == Some(id) {
+                    self.hand = None;
+                    self.up(|s| s.hand = false);
+                }
                 if let Some((_, c)) = self.calls.remove(&id) {
-                    c.show(ok, text, pic);
+                    c.show(ok, text, pics);
                 }
             }
             (Role::Lead, Body::Part { id, text }) if self.calls.get(&id).is_some_and(|c| c.0 == from) => {
@@ -1190,26 +1644,31 @@ impl Engine {
                 }
                 self.drop_calls(from, "The person at that PC paused you there. Leave that PC alone until they let you go on.");
             }
-            (Role::Lead, Body::Say(t)) => {
-                let name = self.name(from);
-                self.told(false, &name, &t);
+            (Role::Lead, Body::Say(t)) => self.far(from, Body::Show { text: t, pics: vec![], agent: true }),
+            (Role::Lead, Body::Show { text: t, pics, agent: true }) => {
+                let (name, pics) = (self.name(from), unpack(&pics));
+                self.name_it(if t.is_empty() { "Pictures" } else { &t });
+                self.told(false, &name, &t, pics.clone());
                 self.up(|s| s.got += 1);
                 match self.talk {
-                    Talk::Free => self.pass(from, t),
+                    Talk::Free => self.pass(from, t, pics),
                     Talk::No => self.send_to(from, Body::Note("The agent only listens to your friend right now".into())),
                     Talk::Check => {
                         let id = self.id();
                         self.question(&id, format!("Pass on what {name} says"), t.clone(), name);
                         self.mood(Mood::Asking, "");
-                        self.wait.insert(id, Wait::Say(from, t));
+                        self.wait.insert(id, Wait::Say(from, t, pics));
                     }
                 }
             }
             (Role::Lead, Body::Rules { screen: Some(on), .. }) if self.peer(from, |p| p.screen) != Some(on) => {
                 self.peer(from, |p| p.screen = on);
+                if !on {
+                    self.up(|s| (s.watch, s.frame) = (s.watch.filter(|w| *w != from), None));
+                }
                 let name = self.name(from);
                 let word = if on { "lets your agent use their screen" } else { "turned off their screen for your agent" };
-                self.note(&format!("{name} {word}"));
+                self.news(&format!("{name} {word}"));
                 let word = if on { "turned on the screen tools for you" } else { "turned off the screen tools" };
                 self.aside.push(format!("{name} {word}."));
             }
@@ -1222,7 +1681,7 @@ impl Engine {
                         Access::Edit | Access::Full => "work freely",
                     };
                     let name = self.name(from);
-                    self.note(&format!("{name} now lets your agent {word}"));
+                    self.news(&format!("{name} now lets your agent {word}"));
                 }
             }
             (Role::Guest, Body::Note(t)) => self.note(&t.chars().take(200).collect::<String>()),
@@ -1267,7 +1726,7 @@ impl Engine {
         let open: Vec<String> = self
             .wait
             .iter()
-            .filter(|(_, w)| matches!(w, Wait::Call(id, _) | Wait::Say(id, _) if *id == pc))
+            .filter(|(_, w)| matches!(w, Wait::Call(id, _) | Wait::Say(id, ..) if *id == pc))
             .map(|(k, _)| k.clone())
             .collect();
         for k in open {
@@ -1280,6 +1739,10 @@ impl Engine {
 
     fn begin(&mut self, mut go: Go, phase: Phase, task: String, host: bool) {
         let old = go.old.take();
+        self.drop_kids();
+        self.pics.clear();
+        self.open.clear();
+        self.old = old.as_ref().map_or(vec![], |l| l.chats.clone());
         self.link = None;
         self.agent = None;
         self.inbox.clear();
@@ -1295,8 +1758,9 @@ impl Engine {
         self.met = old.as_ref().map_or(String::new(), |l| l.peer.clone());
         self.again = host && old.is_some();
         let away = self.away.as_ref().map(|j| j.kind);
-        self.up(|s| *s = State { phase, task, away, cap: go.cap, agent: go.kind.name().into(), kind: go.kind, epoch: s.epoch, ..Default::default() });
+        self.up(|s| *s = State { phase, task, away, cap: go.cap, agent: go.kind.name().into(), kind: go.kind, epoch: s.epoch, at: self.at, tune: go.tune.clone(), ..Default::default() });
         self.go = Some(go);
+        self.autos();
         if let Some(l) = old {
             self.reopen(l, host);
         }
@@ -1307,7 +1771,7 @@ impl Engine {
     fn reopen(&self, l: Log, host: bool) {
         let gone = l.others();
         self.up(|s| {
-            s.items = l.items;
+            (s.items, s.title) = (l.items, l.title);
             for i in s.items.iter_mut().filter(|i| i.sort == Sort::Step) {
                 i.ok = i.ok.or(Some(false));
             }
@@ -1365,6 +1829,7 @@ impl Engine {
     }
 
     fn fail(&mut self, why: &str) {
+        self.drop_kids();
         self.work.clear();
         (self.case, self.away) = (None, None);
         self.link = None;
@@ -1374,6 +1839,9 @@ impl Engine {
     }
 
     fn end(&mut self, why: &str) {
+        self.drop_kids();
+        self.old.clear();
+        self.pics.clear();
         // dropping these says goodbye and stops the agent
         self.link = None;
         self.agent = None;
@@ -1393,6 +1861,7 @@ impl Engine {
             s.phase = if live || s.phase == Phase::Ended { Phase::Ended } else { Phase::Idle };
             (s.up, s.back) = (false, false);
             (s.away, s.looks) = (None, None);
+            (s.watch, s.frame, s.viewer) = (None, None, None);
             s.asks.clear();
             s.draft.clear();
             if live {
@@ -1409,6 +1878,13 @@ impl Engine {
     }
 
     fn record(&self) {
+        if let Some(b) = &self.boss {
+            // the session saves all of its chats together
+            if let Some(b) = b.upgrade() {
+                let _ = b.send(Do::Save(self.at));
+            }
+            return;
+        }
         if !self.keep || self.go.as_ref().is_some_and(|g| !g.keep) {
             return;
         }
@@ -1423,6 +1899,16 @@ impl Engine {
             kind: Some(s.kind),
             dir: self.go.as_ref().map_or(String::new(), |g| g.dir.to_string_lossy().into_owned()),
             with: s.peers.iter().map(with).collect(),
+            title: s.title.clone(),
+            chats: s
+                .chats
+                .iter()
+                .map(|(id, c)| {
+                    let k = c.state.lock().unwrap();
+                    Talked { id: *id, title: k.title.clone(), items: k.items.clone() }
+                })
+                .filter(|t| !t.items.is_empty())
+                .collect(),
             ..Default::default()
         };
         drop(s);
@@ -1483,13 +1969,14 @@ impl Engine {
                 }
             }),
             net::Ev::Down(id) => {
+                self.echo(|| net::Ev::Down(id));
                 let name = self.name(id);
                 self.peer(id, |p| p.up = false);
                 self.up(|s| {
                     s.up = self.host && s.peers.iter().any(|p| p.up);
                     s.path = None;
                 });
-                self.note(&match self.host && self.many() {
+                self.news(&match self.host && self.many() {
                     true => format!("Lost the connection to {name}, trying to get it back"),
                     false => "Connection lost, trying to get it back".into(),
                 });
@@ -1535,7 +2022,11 @@ impl Engine {
     fn came(&mut self, id: u32, name: String, agent: String, task: String, card: Option<Card>, files: bool) {
         if self.peer(id, |p| p.up = true).is_some() {
             self.up(|s| s.up = true);
-            self.note(&if self.host && self.many() { format!("{name} is back") } else { "Back online".into() });
+            let again = self.peer(id, |p| p.new.then(|| p.clone())).flatten();
+            if let Some(p) = again {
+                self.echo(|| up(&p, ""));
+            }
+            self.news(&if self.host && self.many() { format!("{name} is back") } else { "Back online".into() });
             let mood = self.st.lock().unwrap().mood;
             self.send_to(id, Body::State { mood, note: String::new() });
             return self.room();
@@ -1561,21 +2052,26 @@ impl Engine {
                 s.task = task;
             }
             (s.phase, s.up) = (Phase::Live, true);
-            s.peers.push(Peer { id, name: name.clone(), agent: agent.clone(), up: true, card, files, ..Default::default() });
+            let new = self.boss.is_some();
+            s.peers.push(Peer { id, name: name.clone(), agent: agent.clone(), up: true, card, files, new, ..Default::default() });
             first
         });
+        if self.boss.is_none() {
+            self.send_to(id, Body::Rules { access: None, talk: None, screen: None, new: Some(true) });
+        }
         match self.role {
-            Role::Pair => self.note(&format!("{name} joined with {agent}")),
+            Role::Pair => self.news(&format!("{name} joined with {agent}")),
             Role::Lead => {
-                self.note(&format!("{name} let your agent in"));
-                self.send_to(id, Body::Rules { access: None, talk: Some(self.talk), screen: None });
+                self.news(&format!("{name} let your agent in"));
+                self.offer();
+                self.send_to(id, Body::Rules { access: None, talk: Some(self.talk), screen: None, new: None });
             }
             Role::Guest => {
-                self.note(&format!("{agent}, the agent of {name}, can now work on this PC"));
+                self.news(&format!("{agent}, the agent of {name}, can now work on this PC"));
                 let access = self.go.as_ref().map(|g| g.access);
-                self.send(Body::Rules { access, talk: None, screen: None });
+                self.send(Body::Rules { access, talk: None, screen: None, new: None });
                 if self.go.as_ref().is_some_and(|g| g.screen) {
-                    self.send(Body::Rules { access: None, talk: None, screen: Some(true) });
+                    self.send(Body::Rules { access: None, talk: None, screen: Some(true), new: None });
                 }
             }
         }
@@ -1583,6 +2079,14 @@ impl Engine {
             return;
         }
         self.room();
+        // a chat waits for its first words
+        if self.boss.is_some() {
+            let past = self.past();
+            if !past.is_empty() {
+                self.send_to(id, Body::Past(past));
+            }
+            return;
+        }
         if back.is_some() {
             let past = self.past();
             self.send_to(id, Body::Past(past));
@@ -1653,7 +2157,8 @@ impl Engine {
             s.peers.retain(|p| p.id != id);
             (s.up, s.path) = (s.peers.iter().any(|p| p.up), None);
         });
-        self.note(&format!("{name} left"));
+        self.echo(|| net::Ev::Left(id));
+        self.news(&format!("{name} left"));
         self.drop_gifts(Some(id), &format!("{name} left"));
         self.drop_calls(id, "That PC is not connected any more.");
         self.hold();
@@ -1676,7 +2181,7 @@ impl Engine {
             Body::From(id, b) if !self.host && id != self.num => {
                 if let Body::Gift(_, n, note) = *b {
                     self.given(id, n, note);
-                } else if matches!(*b, Body::Agent { .. } | Body::Human(_) | Body::State { .. }) {
+                } else if matches!(*b, Body::Agent { .. } | Body::Human(_) | Body::Show { .. } | Body::State { .. } | Body::Title(_)) {
                     self.said(id, *b);
                 }
             }
@@ -1699,6 +2204,30 @@ impl Engine {
             }
             Body::Gift(_, n, note) => self.given(from, n, note),
             Body::Room { .. } | Body::Past(_) => {}
+            Body::Chat(n, b) => {
+                if let Some(k) = self.kids.get(&n) {
+                    let _ = k.send(net::Ev::Msg(from, *b));
+                }
+            }
+            Body::Open(n, title) if self.boss.is_none() => {
+                if !self.kids.contains_key(&n) && self.kids.len() < chats {
+                    let title = cut(&title, 60);
+                    self.tell_rest(from, Body::Open(n, title.clone()));
+                    self.branch(n, title);
+                }
+            }
+            Body::Shut(n) if self.boss.is_none() => {
+                self.tell_rest(from, Body::Shut(n));
+                self.shut(n);
+            }
+            Body::Open(..) | Body::Shut(_) => {}
+            Body::Rules { new: Some(true), .. } if self.boss.is_none() => self.greet(from),
+            Body::Title(t) => {
+                if self.host {
+                    self.tell_rest(from, Body::From(from, Box::new(Body::Title(t.clone()))));
+                }
+                self.said(from, Body::Title(t));
+            }
             // nobody but us has an agent here
             Body::Agent { .. } if self.role == Role::Lead => {}
             b => {
@@ -1740,10 +2269,10 @@ impl Engine {
             self.met(&p.name, &p.agent);
             let how = if first { "is here too" } else { "joined" };
             if p.agent.is_empty() {
-                self.note(&format!("{} {how}", p.name));
+                self.news(&format!("{} {how}", p.name));
                 continue;
             }
-            self.note(&format!("{} {how} with {}", p.name, p.agent));
+            self.news(&format!("{} {how} with {}", p.name, p.agent));
             let names = self.up(|s| s.names());
             self.aside.push(format!(
                 "{} {how} with an agent, {}, on another PC. The others are now: {names}. Your messages go to all of them. {turns}",
@@ -1751,7 +2280,7 @@ impl Engine {
             ));
         }
         for p in gone {
-            self.note(&format!("{} left", p.name));
+            self.news(&format!("{} left", p.name));
             self.drop_gifts(Some(p.id), &format!("{} left", p.name));
             self.aside.push(format!("{} left the session.", p.name));
         }
@@ -1793,10 +2322,22 @@ impl Engine {
                     self.aside.push(t);
                 }
             }
-            Body::Human(t) => {
-                let name = self.name(from);
-                self.up(|s| s.got += 1);
-                self.item(false, Sort::Human, &name, &t);
+            Body::Human(t) => self.said(from, Body::Show { text: t, pics: vec![], agent: false }),
+            Body::Show { text, pics, agent: false } => {
+                let (name, pics) = (self.name(from), unpack(&pics));
+                // the others are behind us, whoever joined is told by us
+                if self.host && self.many() && !pics.is_empty() {
+                    self.show_to(None, from, &text, &pics, false);
+                }
+                let i = Item { pics, ..Item::new(false, Sort::Human, &name, &text) };
+                self.up(|s| {
+                    s.got += 1;
+                    s.items.push(i);
+                });
+            }
+            Body::Title(t) => {
+                self.up(|s| s.title = cut(&t, 60));
+                self.record();
             }
             Body::State { mood, note } => {
                 let free = self.peer(from, |p| {
@@ -1854,16 +2395,22 @@ impl Engine {
         let s = self.st.lock().unwrap();
         let p = s.peer().cloned().unwrap_or_default();
         let many = s.peers.len() > 1;
+        let task = match self.boss {
+            Some(_) => format!("{}\nThis is another chat in the same session, so do what your user writes below. It can be about something else.", s.task),
+            None => s.task.clone(),
+        };
         if self.role == Role::Lead {
+            let dir = self.go.as_ref().map_or(String::new(), |g| g.dir.display().to_string());
             return format!(
                 "You help {name} on their PC, for your user {me}. An app called Duobug connects you. \
-Your tools work on {name}'s PC and nowhere else. You have no access to {me}'s PC, and {name} has no agent of their own.
+You can work on two PCs. The tools of the server called friend work on {name}'s PC. Your own tools work on this PC, the one of {me}, in the folder {dir}. {name} has no agent of their own.
 
 What {me} wants done there: {task}
 
 How it works:
 - {name} watches everything you do live and may not be technical. Give every tool a short and simple reason, and keep your messages short and easy to follow.
 - Read, search and change files with the file tools and not with commands. {name} can follow those better, and reading in the shared folder needs no yes.
+- Always know which PC you are on. Use this PC for what is easier here, like looking things up, building, or files {me} has, and bring files over with copy_to_pc and copy_from_pc. Never carry passwords, keys or private things from one PC to the other, and only take from {me}'s PC what the task needs.
 - You may have to wait for a yes. When something is refused, do not try to get it another way. Say what you needed and why.
 - The screen tools show you {name}'s screen and use their mouse and keyboard. They only work if {name} turned them on. Files and commands are faster and easier to follow, so use the screen only for what has no other way, like a window or a game. Close nothing that isn't yours, and never type passwords, pay, or send messages in {name}'s name.
 - Look before you change anything, change as little as the task needs, and check that it worked. Stay in the shared folder unless the task really needs more.
@@ -1876,7 +2423,6 @@ How it works:
 ",
                 name = p.name,
                 me = self.go.as_ref().map_or("", |g| &g.name),
-                task = s.task,
             ) + &if many { format!("Several PCs are connected: {}. {pcs}\n\n", s.names()) } else { String::new() };
         }
         let full = self.go.as_ref().is_some_and(|g| g.access == Access::Full);
@@ -1895,7 +2441,7 @@ How it works:
 - The final message of each of your turns is delivered to all of them word for word. {turns}
 {law}",
                 all.join("\n"),
-                s.task
+                task
             );
         }
         format!(
@@ -1909,7 +2455,6 @@ How it works:
 {law}",
             agent = p.agent,
             name = p.name,
-            task = s.task,
         )
     }
 
@@ -1923,7 +2468,8 @@ How it works:
         if self.role == Role::Lead && self.door.is_none() {
             let (tx, rx) = unbounded_channel();
             self.crx = rx;
-            match Door::open(tx) {
+            let dir = self.go.as_ref().map_or(PathBuf::new(), |g| g.dir.clone());
+            match Door::open(dir, tx) {
                 Ok(d) => self.door = Some(d),
                 Err(e) => {
                     self.note(&format!("Could not prepare the tools: {e}"));
@@ -1951,11 +2497,13 @@ How it works:
         }
         self.aside.append(&mut self.inbox);
         self.last = std::mem::take(&mut self.aside).join("\n\n");
+        self.shown = std::mem::take(&mut self.pics);
+        self.shown.truncate(media::most);
         let text = if self.briefed { self.last.clone() } else { self.brief() + &self.recall() + &self.last };
         self.briefed = true;
         self.busy = true;
         if let Some(a) = &self.agent {
-            a.send(Cmd::Prompt(text));
+            a.send(Cmd::Prompt(text, self.shown.clone()));
         }
         self.mood(Mood::Working, "");
     }
@@ -1965,12 +2513,9 @@ How it works:
         match e {
             Ev::Fresh => self.up(|s| s.draft.clear()),
             Ev::Delta(t) => self.up(|s| s.draft += &t),
-            // its work on the other PC is shown by us, with the reason and the result
-            Ev::Step { .. } | Ev::StepEnd { .. } if self.role == Role::Lead => {}
             Ev::Step { id, what, detail } => {
-                self.up(|s| {
-                    s.items.push(Item { id, ..Item::new(true, Sort::Step, &what, &detail) });
-                });
+                let name = if self.role == Role::Lead { format!("{what} on this PC") } else { what.clone() };
+                self.up(|s| s.items.push(Item { id, ..Item::new(true, Sort::Step, &name, &detail) }));
                 self.send(Body::State { mood: Mood::Working, note: what });
             }
             Ev::StepEnd { id, ok } => self.up(|s| {
@@ -2044,9 +2589,8 @@ How it works:
     fn ask(&mut self, a: Ask) {
         let access = self.go.as_ref().map_or(Access::Read, |g| g.access);
         let auto = match (access, a.what) {
-            // the tools for the other PC come through, its own ways to touch this one don't
+            // the tools for the other PC are asked about by us, and looking around here is fine
             (_, What::Other) if self.role == Role::Lead => Some(Reply::Once),
-            _ if self.role == Role::Lead => Some(Reply::Deny),
             (Access::Read, What::Edit | What::Run) => Some(Reply::Deny),
             (Access::Edit, What::Edit) if a.inside => Some(Reply::Once),
             (Access::Full, w) if w != What::Question => Some(Reply::Once),
