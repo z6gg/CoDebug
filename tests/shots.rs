@@ -411,6 +411,7 @@ fn screens() {
         shot(if light { "14-visit-light" } else { "14-visit" }, light, |a| {
             on(a);
             a.visit = Some("Sara".into());
+            a.screen = light;
         });
         shot(if light { "15-lead-light" } else { "15-lead" }, light, |a| {
             on(a);
@@ -428,6 +429,15 @@ fn screens() {
             s.items.truncate(7);
             (s.asks[0].what, s.asks[0].detail) = (What::Question, "Do you see a window called Launcher in the taskbar?".into());
             s.asks[0].why = String::new();
+        });
+    });
+    shot("16-guest-screen", false, |a| {
+        on(a);
+        state(a, |s| {
+            far(s, Role::Guest);
+            s.screen = true;
+            let a = &mut s.asks[0];
+            (a.what, a.title, a.detail) = (What::Screen, "Click".into(), "the Close button of the launcher\nat 1204, 88".into());
         });
     });
     shot("17-remote-invite", false, |a| {

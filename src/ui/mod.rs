@@ -133,6 +133,8 @@ pub struct App {
     gave: f64,
     /// whose agent is at the door, by the code we were given
     pub visit: Option<String>,
+    /// that agent may use the screen too, asked again for everyone
+    pub screen: bool,
     pub words: String,
     answer: String,
     pub cmd: String,
@@ -248,6 +250,7 @@ impl App {
             hosting: false,
             gave: -9.0,
             visit: None,
+            screen: false,
             words: String::new(),
             answer: String::new(),
             cmd: cfg.cmds.first().cloned().unwrap_or_default(),
@@ -401,6 +404,7 @@ impl App {
             name: self.cfg.name.trim().into(),
             cap: self.cfg.limit(),
             keep: self.cfg.keep,
+            screen: false,
             card: self.card(),
             old: None,
         })

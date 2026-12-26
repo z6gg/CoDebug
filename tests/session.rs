@@ -31,6 +31,7 @@ fn go(kind: Kind, access: Access, name: &str) -> Go {
         name: name.into(),
         cap: 40,
         keep: false,
+        screen: false,
         card: None,
         old: None,
     }
@@ -153,18 +154,23 @@ async fn remote(kind: Kind, lead: Access, guest: Access) {
     let e = until(&bob, "refusal", |s| s.err.clone()).await;
     assert!(e.contains("Remote"), "{e}");
 
-    bob.act(Do::Guest(Go { dir: dir.clone(), exe: PathBuf::new(), ..go(kind, guest, "Bob") }, code));
+    // once with the screen, where that works
+    let sees = cfg!(windows) && kind == Kind::Claude;
+    bob.act(Do::Guest(Go { dir: dir.clone(), exe: PathBuf::new(), screen: sees, ..go(kind, guest, "Bob") }, code));
     let solved = |s: &State| (s.mood == Mood::Solved).then(|| s.items.clone());
     let (a, b) = tokio::join!(until(&ann, "ann done", solved), until(&bob, "bob done", solved));
     for items in [&a, &b] {
         let steps: Vec<_> = items.iter().filter(|i| i.sort == Sort::Step).collect();
-        assert_eq!(steps.len(), 4, "{steps:#?}");
+        assert_eq!(steps.len(), 4 + sees as usize, "{steps:#?}");
         let may = guest != Access::Read;
-        assert_eq!(steps.iter().map(|i| i.ok).collect::<Vec<_>>(), [Some(true), Some(may), Some(may), Some(true)], "{steps:#?}");
+        assert_eq!(steps[..4].iter().map(|i| i.ok).collect::<Vec<_>>(), [Some(true), Some(may), Some(may), Some(true)], "{steps:#?}");
         assert_eq!(steps[1].why, "to see if commands work");
         assert_eq!(steps[1].out.contains("Exit code 0\nhi"), may, "{}", steps[1].out);
         assert!(steps[3].out.contains("yes it is"));
-        assert_eq!(items.iter().filter(|i| i.sort == Sort::Agent).count(), 1);
+        let said: Vec<_> = items.iter().filter(|i| i.sort == Sort::Agent).collect();
+        assert_eq!(said.len(), 1);
+        let look = if sees { "look_at_screen false with a picture" } else { "look_at_screen true The person at that PC has not" };
+        assert!(said[0].text.contains(look), "{}", said[0].text);
     }
     let made = std::fs::read_to_string(dir.join("made.txt")).ok();
     assert_eq!(made.as_deref(), (guest != Access::Read).then_some("echo hi"));

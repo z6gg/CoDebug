@@ -28,6 +28,7 @@ fn go(kind: &str, dir: &str, name: &str) -> Go {
         name: name.into(),
         cap: 8,
         keep: false,
+        screen: false,
         card: None,
         old: None,
     }

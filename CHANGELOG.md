@@ -1,5 +1,10 @@
 # What's new
 
+## 2.3.0
+
+### New
+- **Computer use in Remote.** Your agent can see your friend's screen and use the mouse and keyboard there, for what files and commands can't reach. It is off until your friend turns it on, and it can never press anything in Duobug itself. The PC being helped has to run Windows, and both of you need this version.
+
 ## 2.2.0
 
 ### New

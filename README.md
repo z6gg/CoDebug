@@ -125,9 +125,11 @@ Only one of you has an agent? Switch from **Together** to **Remote** at the top 
 2. Your friend enters the code, picks a folder and chooses what your agent may do: **look only**, **ask me each time** or **free access**.
 3. Both of you see every step, with its reason and its result. Your friend can hold or stop it at any time, and undo changes to files on the **Changes** page.
 
+On Windows, your friend can also turn on **It can use my screen, mouse and keyboard**. Your agent then sees the screen and can click and type, for windows and games that commands can't reach. It is off by default, asked again for every session, and can be turned off at any time.
+
 You decide whether your agent asks you first too, and whether your friend can give it tasks: not at all, through you, or directly.
 
-It is not a remote desktop. Nothing stays installed, no port is opened, and it ends with the session.
+Nothing stays installed, no port is opened, and it ends with the session.
 
 ## Friends and groups
 
@@ -151,6 +153,7 @@ The relays are the public ones run by the [iroh](https://iroh.computer) project.
 - **An invite works until its session ends.** Anyone who has the code can use it, so send it privately.
 - **Files need a yes.** Nothing a friend sends is saved before you accept it. It goes to your Downloads folder, marked as coming from someone else.
 - **In Remote, the rules are enforced on the PC being worked on.** Files outside the folder, and files that can hold passwords, always ask first.
+- **The screen is a wider door.** If you turn it on, the agent sees everything you have open, and a click can do things those rules don't cover. It can't click or type in Duobug's own window, so it can't approve itself.
 - **Friends only see** that Duobug is open and whether you are in a session. **Friends can reach you** in Settings turns that off.
 
 > [!WARNING]
@@ -190,6 +193,7 @@ It is all Rust. GitHub Actions builds and tests every push on Windows, Linux and
 | `src/core.rs` | runs a session and ties everything together |
 | `src/agent.rs` | starts the agents and talks to them |
 | `src/remote.rs` | the work on a friend's PC, and its rules |
+| `src/screen.rs` | the screen, mouse and keyboard there |
 | `src/away.rs` | your agent answering for you |
 | `src/gift.rs` | files shared in a session |
 | `src/update.rs` | new versions |

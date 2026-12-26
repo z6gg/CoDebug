@@ -5,12 +5,13 @@ use egui_phosphor::regular as ic;
 
 use super::ink;
 use super::motion::{arrive, grow};
-use super::parts::{Look, btn, btn_on, chip, column, composer, cut, edit, fits, menu, pick, say};
+use super::parts::{Look, btn, btn_on, chip, column, composer, cut, edit, fits, menu, pick, pick_in, rule, say, switch};
 use super::setup::{self, Card};
 use super::theme::{Pal, bold, med, reg};
 use super::{App, mode};
 use crate::agent::{Access, Status};
 use crate::core::{Do, Go, Mood, Phase, Role, Talk};
+use crate::screen;
 
 const ideas: [&str; 5] = [
     "Something to fix, set up or find out on their PC",
@@ -140,6 +141,7 @@ impl App {
             name: self.cfg.name.trim().into(),
             cap: 0,
             keep: self.cfg.keep,
+            screen: self.screen && screen::able,
             card: self.card(),
             old: None,
         }
@@ -179,6 +181,14 @@ impl App {
                 if mode::choice(ui, p, 430.0, one, one.0 == self.cfg.guest) {
                     self.cfg.guest = one.0;
                     self.core.act(Do::Access(one.0));
+                }
+            }
+            if screen::able {
+                rule(ui, p);
+                let on = self.core.state.lock().unwrap().screen;
+                let hint = if on { "It can see your screen and use your mouse" } else { "Off. It only works with files and commands" };
+                if pick_in(ui, p, 430.0, Some((ic::CURSOR_CLICK, p.friend)), "Let it use my screen", hint, on) {
+                    self.core.act(Do::Screen(!on));
                 }
             }
             self.away_choice(ui, p, 430.0, self.cfg.guest);
@@ -236,6 +246,24 @@ impl App {
                                     }
                                 });
                             });
+                            ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
+                                ui.label(RichText::new(ic::CURSOR_CLICK).font(reg(16.0)).color(p.you));
+                                say(ui, "It can use my screen, mouse and keyboard", med(14.0), p.text);
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if screen::able {
+                                        switch(ui, p, "Let it use my screen", &mut self.screen);
+                                    } else {
+                                        say(ui, "Only on Windows", reg(13.0), p.muted);
+                                    }
+                                });
+                            });
+                            if self.screen {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(ic::WARNING).font(reg(16.0)).color(p.bad));
+                                    let s = "It sees everything you have open, and the limits for files and commands don't hold there. Close what is private.";
+                                    say(ui, s, reg(13.5), p.bad);
+                                });
+                            }
                             for (pic, s) in [
                                 (ic::EYE, "You see every step while it happens, and can pause or end it at any time."),
                                 (
@@ -271,7 +299,7 @@ impl App {
             self.core.act(Do::Guest(g, std::mem::take(&mut self.code_in)));
         }
         if yes || no {
-            (self.visit, self.old) = (None, None);
+            (self.visit, self.old, self.screen) = (None, None, false);
             self.code_in.clear();
         }
     }
@@ -292,13 +320,17 @@ impl App {
                     if btn(ui, p, Look::Plain, pic, word).clicked() {
                         self.core.act(Do::Pause(!paused));
                     }
-                    let away = self.core.state.lock().unwrap().away;
+                    let (away, sees) = {
+                        let s = self.core.state.lock().unwrap();
+                        (s.away, s.screen)
+                    };
+                    let does = if sees { "can use this PC and its screen" } else { "can work on this PC" };
                     let s = if paused {
                         format!("{agent} is on hold and can't do anything here")
                     } else if let Some(k) = away {
-                        format!("{agent} can work on this PC, and {} answers for you", k.name())
+                        format!("{agent} {does}, and {} answers for you", k.name())
                     } else {
-                        format!("{agent}, {friend}'s agent, can work on this PC")
+                        format!("{agent}, {friend}'s agent, {does}")
                     };
                     let r = ui.available_rect_before_wrap();
                     cut(ui.painter(), egui::pos2(r.left() + 4.0, r.center().y), r.width() - 8.0, &s, med(14.0), p.text);

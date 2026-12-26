@@ -96,6 +96,9 @@ pub enum Body {
         id: u64,
         ok: bool,
         text: String,
+        /// what the screen looks like, a jpeg in base64
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pic: Option<String>,
     },
     Part {
         id: u64,
@@ -109,6 +112,9 @@ pub enum Body {
     Rules {
         access: Option<Access>,
         talk: Option<Talk>,
+        /// the agent may use the screen. Older versions never say so and are never asked to
+        #[serde(default)]
+        screen: Option<bool>,
     },
     /// files for whoever has this number. Only for those who said they know what it is
     Gift(u32, u64, gift::Note),

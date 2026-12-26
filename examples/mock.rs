@@ -26,6 +26,7 @@ fn far(exe: &str, env: Vec<(String, String)>) -> String {
         ("run_command", json!({"command": "echo hi", "why": "to see if commands work"})),
         ("write_file", json!({"path": "made.txt", "content": "echo hi", "why": "to leave a note"})),
         ("ask_person", json!({"question": "echo hi, is it on?", "why": "only you can see it"})),
+        ("look_at_screen", json!({"why": "to see what is open"})),
     ];
     let mut out = String::new();
     let mut pc = String::new();
@@ -37,6 +38,9 @@ fn far(exe: &str, env: Vec<(String, String)>) -> String {
             let r = ask(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": name, "arguments": a}}));
             bad = r["result"]["isError"].clone();
             text = r["result"]["content"][0]["text"].as_str().unwrap().into();
+            if r["result"]["content"][1]["data"].as_str().is_some_and(|d| d.len() > 1000) {
+                text = "with a picture".into();
+            }
             // with several PCs it goes to whoever came last
             let Some((_, all)) = text.split_once("Connected are: ") else { break };
             pc = all.trim_end_matches('.').rsplit(" and ").next().unwrap().into();

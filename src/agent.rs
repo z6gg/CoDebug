@@ -270,6 +270,8 @@ pub struct Tune {
 pub enum What {
     Edit,
     Run,
+    /// the mouse and keyboard of a friend's PC
+    Screen,
     #[default]
     Other,
     /// answered with words

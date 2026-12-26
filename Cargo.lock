@@ -1181,7 +1181,7 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "duobug"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "blake3",
  "data-encoding",
@@ -1192,6 +1192,7 @@ dependencies = [
  "ignore",
  "image",
  "iroh",
+ "jpeg-encoder",
  "notify-rust",
  "postcard",
  "raw-window-handle",
@@ -2734,6 +2735,12 @@ dependencies = [
  "getrandom 0.4.4",
  "libc",
 ]
+
+[[package]]
+name = "jpeg-encoder"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b454d911ac55068f53495488d8ccd0646eaa540c033a28ee15b07838afafb01f"
 
 [[package]]
 name = "js-sys"

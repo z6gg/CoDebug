@@ -43,6 +43,8 @@ pub struct Scene {
 pub fn mine(a: &Ask) -> bool {
     a.left
         || a.what == What::Question
+        // it can't see where a click would land
+        || a.what == What::Screen
         || a.id.starts_with("knock")
         || a.detail.len() > 16_000
         || crate::remote::never.contains(&a.warn.as_str())

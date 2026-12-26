@@ -11,6 +11,7 @@ pub mod notify;
 pub mod pals;
 pub mod proc;
 pub mod remote;
+pub mod screen;
 pub mod snap;
 pub mod store;
 pub mod ui;

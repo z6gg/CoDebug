@@ -4,7 +4,8 @@
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -15,10 +16,13 @@ use tokio::sync::{mpsc::UnboundedSender, oneshot};
 
 use crate::agent::{Access, What};
 use crate::proc::{self, Job, Wake};
+use crate::screen::{self, Eyes};
 
 /// Warnings about things nobody may say yes to for you.
 pub const never: [&str; 2] =
     ["Careful. This has characters in it that you can't see.", "This file can hold passwords or keys."];
+
+pub const no_screen: &str = "The person at that PC has not turned on the screen for you. Work without it, or ask them with ask_person to turn it on in Duobug.";
 
 /// One thing the agent wants to do on the other PC.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -33,6 +37,15 @@ pub enum Act {
     Output { job: u32, secs: u64 },
     Stop { job: u32 },
     Question { text: String },
+    // the rest is only sent to those who turned it on, older versions don't know it.
+    // places are counted in the last picture of the whole screen
+    Look { screen: usize, part: Option<[i32; 4]>, secs: u64 },
+    Click { x: i32, y: i32, on: String, button: String, times: u32 },
+    Drag { x: i32, y: i32, to_x: i32, to_y: i32 },
+    /// notches of the wheel, down when positive
+    Scroll { x: i32, y: i32, by: i32 },
+    Type { text: String },
+    Keys { keys: String, times: u32 },
 }
 
 #[derive(Debug, PartialEq)]
@@ -56,7 +69,27 @@ impl Act {
             Act::Output { .. } => ("Read what a command printed", String::new()),
             Act::Stop { .. } => ("Stop a command", String::new()),
             Act::Question { text } => ("Ask a question", text.clone()),
+            Act::Look { .. } => ("Look at the screen", String::new()),
+            Act::Click { x, y, on, button, times } => {
+                let name = match (button.as_str(), times) {
+                    ("right", _) => "Right-click",
+                    ("middle", _) => "Middle-click",
+                    (_, 0 | 1) => "Click",
+                    _ => "Double-click",
+                };
+                (name, format!("{on}\nat {x}, {y}").trim().into())
+            }
+            Act::Drag { x, y, to_x, to_y } => ("Drag with the mouse", format!("from {x}, {y} to {to_x}, {to_y}")),
+            Act::Scroll { by, .. } => ("Scroll", if *by < 0 { "up" } else { "down" }.into()),
+            Act::Type { text } => ("Type on the keyboard", text.clone()),
+            Act::Keys { keys, times: 0 | 1 } => ("Press keys", keys.clone()),
+            Act::Keys { keys, times } => ("Press keys", format!("{keys}, {times} times")),
         }
+    }
+
+    /// It needs the screen, which is off unless the person there turns it on.
+    pub fn screen(&self) -> bool {
+        matches!(self, Act::Look { .. }) || self.what() == What::Screen
     }
 
     pub fn what(&self) -> What {
@@ -64,6 +97,7 @@ impl Act {
             Act::Write { .. } | Act::Edit { .. } => What::Edit,
             Act::Run { .. } => What::Run,
             Act::Question { .. } => What::Question,
+            Act::Click { .. } | Act::Drag { .. } | Act::Scroll { .. } | Act::Type { .. } | Act::Keys { .. } => What::Screen,
             _ => What::Other,
         }
     }
@@ -79,10 +113,12 @@ impl Act {
         }
     }
 
-    /// What a yes for the whole session covers: every edit in the folder, but only this one command.
+    /// What a yes for the whole session covers: every edit in the folder and every click, but only this one command.
     pub fn key(&self, dir: &Path) -> String {
         match self {
             Act::Run { line, .. } => format!("run {line}"),
+            Act::Type { text } if risky(text) || sly(text) => format!("type {text}"),
+            a if a.what() == What::Screen => "screen".into(),
             Act::Write { path, .. } | Act::Edit { path, .. } if plain_edit(dir, path) => "edit".into(),
             Act::Write { path, .. } | Act::Edit { path, .. } => format!("edit {path}"),
             a => format!("look {}", a.path().unwrap_or_default()),
@@ -92,8 +128,8 @@ impl Act {
     /// What to look out for before saying yes.
     pub fn warn(&self, dir: &Path) -> &'static str {
         match self {
-            Act::Run { line, .. } if sly(line) => never[0],
-            Act::Run { line, .. } if risky(line) => {
+            Act::Run { line: s, .. } | Act::Type { text: s } if sly(s) => never[0],
+            Act::Run { line: s, .. } | Act::Type { text: s } if risky(s) => {
                 "Look closely. This kind of command can delete things, change the system or open private files."
             }
             Act::Run { line, .. } if line.len() > 400 || line.lines().count() > 6 => {
@@ -110,7 +146,7 @@ impl Act {
     /// Whether it may happen on this PC, decided here and never by the other side.
     pub fn gate(&self, access: Access, dir: &Path) -> Gate {
         match self {
-            Act::About | Act::Output { .. } | Act::Stop { .. } => Gate::Go,
+            Act::About | Act::Output { .. } | Act::Stop { .. } | Act::Look { .. } => Gate::Go,
             Act::Question { .. } => Gate::Ask,
             Act::List { path } | Act::Read { path, .. } | Act::Find { path, .. } => {
                 if place(dir, path).is_some() && !hidden(dir, path) { Gate::Go } else { Gate::Ask }
@@ -124,13 +160,14 @@ impl Act {
                     Gate::Ask
                 }
             }
-            Act::Run { line, .. } => {
-                if risky(line) || sly(line) {
+            Act::Run { line: s, .. } | Act::Type { text: s } => {
+                if risky(s) || sly(s) {
                     Gate::Ask
                 } else {
                     Gate::Go
                 }
             }
+            _ => Gate::Go,
         }
     }
 }
@@ -293,6 +330,7 @@ pub enum Ev {
         id: u64,
         ok: bool,
         text: String,
+        pic: Option<String>,
     },
 }
 
@@ -302,6 +340,10 @@ pub struct Hands {
     access: Access,
     jobs: HashMap<u32, Arc<Job>>,
     last: u32,
+    screen: bool,
+    eyes: Arc<Mutex<Eyes>>,
+    /// tells the hands on the mouse and keyboard to let go
+    off: Arc<AtomicBool>,
     tx: UnboundedSender<Ev>,
 }
 
@@ -312,8 +354,19 @@ impl Drop for Hands {
 }
 
 impl Hands {
-    pub fn new(dir: PathBuf, access: Access, tx: UnboundedSender<Ev>) -> Self {
-        Self { dir, access, jobs: HashMap::new(), last: 0, tx }
+    pub fn new(dir: PathBuf, access: Access, screen: bool, tx: UnboundedSender<Ev>) -> Self {
+        Self { dir, access, jobs: HashMap::new(), last: 0, screen, eyes: Default::default(), off: Default::default(), tx }
+    }
+
+    pub fn screen(&mut self, on: bool) {
+        self.screen = on;
+        if !on {
+            self.let_go();
+        }
+    }
+
+    fn let_go(&mut self) {
+        std::mem::take(&mut self.off).store(true, Ordering::Relaxed);
     }
 
     pub fn access(&mut self, a: Access) {
@@ -321,6 +374,7 @@ impl Hands {
     }
 
     pub fn stop(&mut self) {
+        self.let_go();
         for (_, j) in self.jobs.drain() {
             j.stop();
         }
@@ -333,9 +387,22 @@ impl Hands {
                 Ok(t) => (true, t),
                 Err(t) => (false, t),
             };
-            let _ = tx.send(Ev::Done { id, ok, text });
+            let _ = tx.send(Ev::Done { id, ok, text, pic: None });
         };
         match act {
+            a if a.screen() => {
+                if !self.screen {
+                    return end(Err(no_screen.into()));
+                }
+                let (eyes, off, tx) = (self.eyes.clone(), self.off.clone(), self.tx.clone());
+                tokio::task::spawn_blocking(move || {
+                    let (ok, (text, pic)) = match screen::run(&a, &eyes, &off) {
+                        Ok(r) => (true, r),
+                        Err(e) => (false, (e, None)),
+                    };
+                    let _ = tx.send(Ev::Done { id, ok, text, pic });
+                });
+            }
             Act::Run { line, secs } => {
                 self.last += 1;
                 let wake: Wake = Arc::new(|| {});
@@ -357,8 +424,12 @@ impl Hands {
                 None => end(Err(format!("There is no command number {job}."))),
             },
             act => {
-                let access = self.access;
-                tokio::task::spawn_blocking(move || end(files(&dir, access, act)));
+                let (access, about) = (self.access, act == Act::About);
+                let see = if self.screen { "The screen tools are on." } else { "The screen tools are off." };
+                tokio::task::spawn_blocking(move || {
+                    let r = files(&dir, access, act);
+                    end(if about { r.map(|t| format!("{see}\n{t}")) } else { r })
+                });
             }
         }
     }
@@ -403,6 +474,7 @@ async fn follow(j: Arc<Job>, job: u32, id: u64, secs: u64, tx: UnboundedSender<E
         id,
         ok,
         text: if text.is_empty() { format!("{head}. It printed nothing.") } else { format!("{head}\n{text}") },
+        pic: None,
     });
 }
 
@@ -531,7 +603,20 @@ pub struct Call {
     pub pc: String,
     pub why: String,
     pub act: Act,
-    pub back: oneshot::Sender<(bool, String)>,
+    pub back: Back,
+}
+
+/// Takes the answer to the agent: if it worked, the text and maybe a picture.
+pub struct Back(oneshot::Sender<(bool, String, Option<String>)>);
+
+impl Back {
+    pub fn send(self, (ok, text): (bool, String)) -> bool {
+        self.show(ok, text, None)
+    }
+
+    pub fn show(self, ok: bool, text: String, pic: Option<String>) -> bool {
+        self.0.send((ok, text, pic)).is_ok()
+    }
 }
 
 /// Set by tests, where the running program is not the app.
@@ -641,16 +726,20 @@ async fn answer(v: &Value, tx: &UnboundedSender<Call>) -> Result<Value, String> 
         "tools/list" => json!({"tools": tools()}),
         "tools/call" => {
             let a = &p["arguments"];
-            let (ok, text) = match parse(p["name"].as_str().unwrap_or_default(), a) {
-                Err(e) => (false, e),
+            let (ok, text, pic) = match parse(p["name"].as_str().unwrap_or_default(), a) {
+                Err(e) => (false, e, None),
                 Ok(act) => {
                     let (back, got) = oneshot::channel();
                     let word = |k: &str| a[k].as_str().unwrap_or_default().trim().to_owned();
-                    let _ = tx.send(Call { pc: word("pc"), why: word("why"), act, back });
-                    got.await.unwrap_or((false, "You were stopped. End your turn now.".into()))
+                    let _ = tx.send(Call { pc: word("pc"), why: word("why"), act, back: Back(back) });
+                    got.await.unwrap_or((false, "You were stopped. End your turn now.".into(), None))
                 }
             };
-            json!({"content": [{"type": "text", "text": text}], "isError": !ok})
+            let mut all = vec![json!({"type": "text", "text": text})];
+            if let Some(p) = pic {
+                all.push(json!({"type": "image", "data": p, "mimeType": "image/jpeg"}));
+            }
+            json!({"content": all, "isError": !ok})
         }
         _ => return Err("not supported".into()),
     })
@@ -660,6 +749,8 @@ fn parse(name: &str, a: &Value) -> Result<Act, String> {
     let opt = |k: &str| a[k].as_str().unwrap_or_default().to_owned();
     let need = |k: &str| a[k].as_str().map(|s| s.to_owned()).ok_or(format!("{k} is missing"));
     let num = |k: &str, or: u64| a[k].as_u64().unwrap_or(or);
+    let int = |k: &str| a[k].as_f64().map(|n| n.clamp(-1e6, 1e6) as i32);
+    let at = |k: &str| int(k).ok_or(format!("{k} is missing"));
     Ok(match name {
         "about_pc" => Act::About,
         "list_files" => Act::List { path: opt("path") },
@@ -674,6 +765,28 @@ fn parse(name: &str, a: &Value) -> Result<Act, String> {
         "command_output" => Act::Output { job: num("number", 0) as u32, secs: num("wait_seconds", 0).min(1800) },
         "stop_command" => Act::Stop { job: num("number", 0) as u32 },
         "ask_person" => Act::Question { text: need("question")? },
+        "look_at_screen" => Act::Look {
+            screen: num("screen", 0).min(99) as usize,
+            part: match (int("x"), int("y"), int("width"), int("height")) {
+                (Some(x), Some(y), Some(w), Some(h)) if w > 0 && h > 0 => Some([x, y, w, h]),
+                _ => None,
+            },
+            secs: num("wait_seconds", 0).min(60),
+        },
+        "click" => Act::Click {
+            x: at("x")?,
+            y: at("y")?,
+            on: need("on")?,
+            button: opt("button").to_lowercase(),
+            times: num("times", 1).clamp(1, 3) as u32,
+        },
+        "drag" => Act::Drag { x: at("x")?, y: at("y")?, to_x: at("to_x")?, to_y: at("to_y")? },
+        "scroll" => Act::Scroll { x: at("x")?, y: at("y")?, by: at("by")?.clamp(-50, 50) },
+        "type_text" => match need("text")? {
+            t if t.chars().count() > 5000 => return Err("That is too long to type. Write it to a file instead.".into()),
+            text => Act::Type { text },
+        },
+        "press_keys" => Act::Keys { keys: need("keys")?, times: num("times", 1).clamp(1, 50) as u32 },
         _ => return Err(format!("There is no tool called {name}")),
     })
 }
@@ -696,6 +809,8 @@ fn tools() -> Value {
         json!({"name": name, "description": about, "inputSchema": {"type": "object", "properties": props, "required": must}})
     };
     let path = ("path", "string", "Relative to the shared folder");
+    let x = ("x", "integer", "Pixels from the left of the last picture");
+    let y = ("y", "integer", "Pixels from the top of the last picture");
     json!([
         tool(
             "about_pc",
@@ -766,6 +881,55 @@ fn tools() -> Value {
             "Asks the person at that PC something only they can see or do, like what is on the screen, and waits for the answer.",
             &[("question", "string", "Short and simple")],
             &["question"]
+        ),
+        tool(
+            "look_at_screen",
+            "Takes a picture of the friend's screen. Only works if they turned the screen on for you, about_pc says so. The other screen tools count x and y in pixels of the last picture of the whole screen. For small text, give x, y, width and height to see that part up close.",
+            &[
+                ("screen", "integer", "Which one if there are several, the main one is 1"),
+                ("x", "integer", "Left side of the part"),
+                ("y", "integer", "Top of the part"),
+                ("width", "integer", "Of the part"),
+                ("height", "integer", "Of the part"),
+                ("wait_seconds", "integer", "Wait this long first, for something that is loading")
+            ],
+            &[]
+        ),
+        tool(
+            "click",
+            "Clicks on the friend's screen and returns a new picture of it.",
+            &[
+                x,
+                y,
+                ("on", "string", "What is there, like: the Save button in Notepad. The person may have to approve it"),
+                ("button", "string", "left, right or middle, left by default"),
+                ("times", "integer", "2 for a double click")
+            ],
+            &["x", "y", "on"]
+        ),
+        tool(
+            "drag",
+            "Holds the left mouse button on one place, moves to another and lets go. Returns a new picture.",
+            &[x, y, ("to_x", "integer", "Where it ends"), ("to_y", "integer", "Where it ends")],
+            &["x", "y", "to_x", "to_y"]
+        ),
+        tool(
+            "scroll",
+            "Turns the mouse wheel over a place on the friend's screen. Returns a new picture.",
+            &[x, y, ("by", "integer", "Notches, down when positive and up when negative")],
+            &["x", "y", "by"]
+        ),
+        tool(
+            "type_text",
+            "Types text into the window that is in front on the friend's PC, in any language. Click the field first. Returns a new picture.",
+            &[("text", "string", "A new line presses Enter")],
+            &["text"]
+        ),
+        tool(
+            "press_keys",
+            "Presses a key or a shortcut on the friend's PC. Returns a new picture.",
+            &[("keys", "string", "Like enter, f5, ctrl+s or alt+tab"), ("times", "integer", "How often, 1 by default")],
+            &["keys"]
         )
     ])
 }
@@ -830,6 +994,21 @@ mod tests {
     }
 
     #[test]
+    fn the_screen_has_its_own_rules() {
+        let d = std::env::temp_dir();
+        let look = Act::Look { screen: 0, part: None, secs: 0 };
+        let click = Act::Click { x: 1, y: 1, on: "Save".into(), button: String::new(), times: 1 };
+        let write = |t: &str| Act::Type { text: t.into() };
+        assert!(look.screen() && click.screen() && !Act::About.screen());
+        for (a, gate) in [(Access::Read, Gate::No), (Access::Ask, Gate::Ask), (Access::Edit, Gate::Go)] {
+            assert_eq!((look.gate(a, &d), click.gate(a, &d)), (Gate::Go, gate));
+        }
+        assert_eq!((write("hello").gate(Access::Edit, &d), write("rm -rf x").gate(Access::Edit, &d)), (Gate::Go, Gate::Ask));
+        assert_eq!(write("hello").key(&d), click.key(&d));
+        assert_ne!(write("rm -rf x").key(&d), click.key(&d), "a yes to clicks is no yes to this");
+    }
+
+    #[test]
     fn edits_fit_the_file() {
         let d = folder("edit");
         std::fs::write(d.join("a.txt"), "one\r\ntwo\r\nthree\r\n").unwrap();
@@ -845,7 +1024,8 @@ mod tests {
 
     #[test]
     fn every_tool_is_understood() {
-        let a = json!({"path": "a", "text": "a", "content": "a", "old_text": "a", "new_text": "b", "command": "a", "question": "a", "number": 1});
+        let a = json!({"path": "a", "text": "a", "content": "a", "old_text": "a", "new_text": "b", "command": "a", "question": "a", "number": 1,
+            "x": 1, "y": 1.0, "to_x": 2, "to_y": 2, "on": "a", "by": -1, "keys": "a"});
         for t in tools().as_array().unwrap() {
             assert!(parse(t["name"].as_str().unwrap(), &a).is_ok(), "{t}");
             for m in t["inputSchema"]["required"].as_array().unwrap() {
