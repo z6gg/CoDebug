@@ -14,7 +14,7 @@ use super::motion::{arrive, flow, grow, hop, hop_from, remember};
 use super::parts::{Look, boxed, btn, btn_on, card, column, cut, edit, icon_btn, mix, say};
 use super::theme::{Pal, bold, hex, med, mono, reg};
 use super::{App, Tab};
-use crate::core::{Do, Go, Phase, Role};
+use crate::core::{Do, Go, Role};
 use crate::pals::{self, Call, Card, Friend, Sent};
 use crate::store::Log;
 

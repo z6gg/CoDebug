@@ -98,8 +98,12 @@ fn a_friend_without_an_agent_gets_help() {
         Phase::Inviting { code, .. } => code.clone(),
         _ => unreachable!(),
     });
+    // the other tab is a new session, and this one stays open behind it
     click(&mut a, "Together");
-    assert!(a.state().cfg.remote, "an open session keeps its tab");
+    assert!(!a.state().cfg.remote && a.state().seats.len() == 1);
+    assert!(look(&a, |s| s.phase == Phase::Idle));
+    click(&mut a, "the port is closed");
+    assert!(a.state().cfg.remote && look(&a, |s| matches!(s.phase, Phase::Inviting { .. })));
 
     // the friend is still in the other tab, the code knows where to go
     b.state_mut().cfg.share = dir.to_string_lossy().into();

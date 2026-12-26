@@ -6,10 +6,10 @@ use eframe::egui::{
 };
 use egui_phosphor::regular as ic;
 
+use super::App;
 use super::motion::{dialog, flow};
 use super::parts::{Look, btn, context, cut, entry, field, icon_btn, mix, say};
 use super::theme::{Pal, bold, med, reg};
-use super::{App, Clips};
 use crate::core::{Core, Do, Mood, State};
 
 pub struct Tabbed {

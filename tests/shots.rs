@@ -3,8 +3,9 @@
 #![cfg(target_os = "linux")]
 
 use duobug::agent::{Access, Ask, Kind, Model, Status, What};
-use duobug::core::{Item, Mood, Peer, Phase, Role, Sort, State, Talk};
+use duobug::core::{Core, Item, Mood, Peer, Phase, Role, Sort, State, Talk};
 use duobug::gift::{Gift, Step};
+use duobug::media::{self, Clip};
 use duobug::pals::{self, Card, Friend, Sent, Wish};
 use duobug::store::{Cfg, Log, now};
 use duobug::ui::{App, Intro, Relay, Tab};
@@ -961,4 +962,69 @@ fn film() {
     speak(&mut h, &mut roll, "It runs on both PCs, night track included. You two can race now.");
     moods(&h, Mood::Solved, Mood::Solved);
     roll(&mut h, 85);
+}
+
+/// Something colourful in place of a real picture.
+fn paint(w: usize, h: usize, hue: u8) -> Clip {
+    let px = (0..w * h).flat_map(|n| [(n % w * 255 / w) as u8, hue, (n / w * 255 / h) as u8, 255]).collect();
+    media::paste(w, h, px).unwrap()
+}
+
+/// Several sessions, their chats, pictures, and the screen of a friend.
+#[test]
+fn many() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let chat = |title: &str, items: Vec<Item>, mood| {
+        let c = Core::new(rt.handle(), std::sync::Arc::new(|| {}), Default::default(), false);
+        {
+            let mut s = c.state.lock().unwrap();
+            far(&mut s, Role::Lead);
+            (s.title, s.items, s.mood) = (title.into(), items, mood);
+        }
+        c
+    };
+    let chats = |s: &mut State| {
+        let two = paint(320, 200, 90);
+        let ask = Item {
+            pics: [two.pics.clone(), paint(200, 300, 200).pics].concat(),
+            to: Some((true, "Claude".into())),
+            ..item(true, Sort::Human, "Sara", "Make the menu look like these", None)
+        };
+        let done = item(true, Sort::Agent, "Claude", "The menu now has the same colours and spacing.", None);
+        s.chats = vec![
+            (1, chat("Menu colours", vec![ask, done], Mood::Idle)),
+            (2, chat("Move the save files to the new PC", vec![], Mood::NeedsYou)),
+        ];
+    };
+    let lead = |a: &mut App| {
+        a.cfg.remote = true;
+        state(a, |s| {
+            far(s, Role::Lead);
+            (s.peers[0].id, s.peers[0].screen, s.peers[0].new) = (1, true, true);
+            chats(s);
+        });
+    };
+    let watch = |a: &mut App| {
+        lead(a);
+        let f = std::fs::read(&paint(1280, 720, 120).pics[0]).unwrap();
+        state(a, |s| (s.watch, s.frame) = (Some(1), Some((1, data_encoding::BASE64.encode(&f)))));
+    };
+    for (name, light) in [("dark", false), ("light", true)] {
+        shot(&format!("40-chats-{name}"), light, lead);
+        shot(&format!("41-pictures-{name}"), light, |a| {
+            lead(a);
+            a.to_chat(1);
+            a.clips.ready = vec![paint(300, 200, 40), paint(200, 200, 220)];
+        });
+        shot(&format!("42-watch-{name}"), light, watch);
+        shot_after(&format!("43-watch-large-{name}"), light, Some("Their screen"), watch);
+        shot_after(&format!("44-open-{name}"), light, Some("Open sessions"), |a| {
+            lead(a);
+            a.another(0.0);
+            state(a, |s| {
+                live(s);
+                s.task = "The login page loops".into();
+            });
+        });
+    }
 }

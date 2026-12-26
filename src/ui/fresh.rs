@@ -7,7 +7,7 @@ use super::motion::{dialog, hop};
 use super::parts::{Look, btn, say};
 use super::text;
 use super::theme::{Pal, bold, reg};
-use super::{App, Phase};
+use super::App;
 use crate::gift::human;
 use crate::update::{self, Step};
 

@@ -59,7 +59,7 @@ fn shown(ui: &Ui, f: &Path) -> Option<TextureHandle> {
 fn fill(ui: &Ui, p: &Pal, r: Rect, f: &Path) {
     ui.painter().rect_filled(r, 10, p.raised);
     if let Some(t) = shown(ui, f) {
-        let s = t.size_vec2();
+        let s = t.resolution_vec2();
         let k = (r.width() / s.x).max(r.height() / s.y);
         let part = vec2(r.width() / (s.x * k), r.height() / (s.y * k));
         let uv = Rect::from_center_size(pos2(0.5, 0.5), part);
@@ -140,7 +140,7 @@ impl App {
         }
         for i in pics {
             self.read(move || {
-                media::paste(i.size[0], i.size[1], i.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect())
+                media::paste(i.size()[0], i.size()[1], i.pixels().iter().flat_map(|c| c.to_srgba_unmultiplied()).collect())
             });
         }
         // copied files are neither text nor a picture, so all we hear of them is the key

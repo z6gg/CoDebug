@@ -130,7 +130,7 @@ impl App {
 
     fn screen_at(&self, ui: &mut Ui, p: &Pal, wide: f32, tall: f32) -> egui::Response {
         let pic = self.watch.pic.lock().unwrap().clone();
-        let size = pic.as_ref().map_or(vec2(16.0, 9.0), |t| t.size_vec2());
+        let size = pic.as_ref().map_or(vec2(16.0, 9.0), |t| t.resolution_vec2());
         let k = (wide / size.x).min(tall / size.y);
         let (r, res) = ui.allocate_exact_size(size * k, Sense::click());
         res.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, "Their screen"));
@@ -197,7 +197,7 @@ impl App {
 
     /// Our mouse and keyboard, in the numbers of the picture.
     fn use_it(&mut self, ui: &Ui, res: &egui::Response, now: f64) {
-        let Some(size) = self.watch.pic.lock().unwrap().as_ref().map(|t| t.size_vec2()) else { return };
+        let Some(size) = self.watch.pic.lock().unwrap().as_ref().map(|t| t.resolution_vec2()) else { return };
         let place = |at: egui::Pos2| {
             let v = (at - res.rect.min) / res.rect.size() * size;
             ((v.x as i32).clamp(0, size.x as i32 - 1), (v.y as i32).clamp(0, size.y as i32 - 1))
